@@ -1,8 +1,9 @@
 #include "flow_client_state.hpp"
 
+#include "time_utils.hpp"
+
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
@@ -23,7 +24,6 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 	record->connection_id = context.GetConnectionId();
 	record->query = context.GetCurrentQuery();
 	record->mode = config.mode;
-	record->start_time = Timestamp::GetCurrentTimestamp();
 	record->start_ns = FlowMonotonicNanos();
 	active_query = std::move(record);
 }
@@ -39,7 +39,6 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 		return;
 	}
 	auto record = std::move(active_query);
-	record->end_time = Timestamp::GetCurrentTimestamp();
 	record->end_ns = FlowMonotonicNanos();
 	if (error && error->HasError()) {
 		record->status =

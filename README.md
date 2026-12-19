@@ -59,7 +59,7 @@ D SELECT * FROM query_flow_status();
 ### Query history
 While `query_flow_mode` is not `off`, every query of the connection is recorded when it ends. `query_flow_history()`
 lists the retained queries of all connections, oldest first: `query_id`, `connection_id`, `status` (`SUCCEEDED`,
-`FAILED` or `CANCELLED`), `mode`, `query`, `error`, `statement_count`, `start_time`, `end_time` and `duration_ms`.
+`FAILED` or `CANCELLED`), `mode`, `query`, `error`, `statement_count` and `duration_ms`.
 The history is kept in memory only and holds at most `query_flow_max_history` queries.
 ```sql
 SET query_flow_mode = 'observe';

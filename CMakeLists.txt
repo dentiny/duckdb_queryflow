@@ -21,7 +21,8 @@ set(EXTENSION_SOURCES
     src/flow_config.cpp
     src/flow_history.cpp
     src/flow_history_function.cpp
-    src/flow_status_function.cpp)
+    src/flow_status_function.cpp
+    src/time_utils.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

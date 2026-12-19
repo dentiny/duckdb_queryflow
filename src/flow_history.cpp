@@ -2,8 +2,6 @@
 
 #include "duckdb/common/exception.hpp"
 
-#include <chrono>
-
 namespace duckdb {
 
 string FlowQueryStatusToString(FlowQueryStatus status) {
@@ -18,11 +16,6 @@ string FlowQueryStatusToString(FlowQueryStatus status) {
 		return "CANCELLED";
 	}
 	throw InternalException("Unknown FlowQueryStatus");
-}
-
-int64_t FlowMonotonicNanos() {
-	auto now = std::chrono::steady_clock::now().time_since_epoch();
-	return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
 }
 
 void FlowHistoryStore::Push(FlowQueryRecord record, idx_t max_history) {

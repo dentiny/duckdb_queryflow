@@ -37,7 +37,7 @@ unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBi
                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 10;
+	constexpr idx_t COLUMN_COUNT = 8;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -55,10 +55,6 @@ unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBi
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("statement_count");
 	return_types.emplace_back(LogicalType::UBIGINT);
-	names.emplace_back("start_time");
-	return_types.emplace_back(LogicalType::TIMESTAMP_TZ);
-	names.emplace_back("end_time");
-	return_types.emplace_back(LogicalType::TIMESTAMP_TZ);
 	names.emplace_back("duration_ms");
 	return_types.emplace_back(LogicalType::DOUBLE);
 
@@ -89,9 +85,7 @@ void FlowHistoryFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 		output.data[4].Append(Value(record.query));
 		output.data[5].Append(record.error.empty() ? Value(LogicalType::VARCHAR) : Value(record.error));
 		output.data[6].Append(Value::UBIGINT(record.statement_count));
-		output.data[7].Append(Value::TIMESTAMPTZ(timestamp_tz_t(record.start_time)));
-		output.data[8].Append(Value::TIMESTAMPTZ(timestamp_tz_t(record.end_time)));
-		output.data[9].Append(Value::DOUBLE(static_cast<double>(record.end_ns - record.start_ns) / 1e6));
+		output.data[7].Append(Value::DOUBLE(static_cast<double>(record.end_ns - record.start_ns) / 1e6));
 		state.offset++;
 		count++;
 	}
