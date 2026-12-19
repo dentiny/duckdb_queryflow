@@ -1,0 +1,23 @@
+# name: test/sql/duckdb_query_flow.test
+# description: test duckdb_query_flow extension
+# group: [sql]
+
+# Before we load the extension, this will fail
+statement error
+SELECT duckdb_query_flow('Sam');
+----
+Catalog Error: Scalar Function with name duckdb_query_flow does not exist!
+
+# Require statement will ensure this test is run with this extension loaded
+require duckdb_query_flow
+
+# Confirm the extension works
+query I
+SELECT duckdb_query_flow('Sam');
+----
+...........🦆 Sam
+
+query I
+SELECT duckdb_query_flow_openssl_version('Michael') ILIKE 'DuckdbQueryFlow Michael, my linked OpenSSL version is OpenSSL%';
+----
+true
