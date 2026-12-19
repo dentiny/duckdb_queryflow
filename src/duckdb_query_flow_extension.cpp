@@ -1,43 +1,20 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "duckdb_query_flow_extension.hpp"
-#include "duckdb.hpp"
-#include "duckdb/common/exception.hpp"
-#include "duckdb/function/scalar_function.hpp"
-#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 
-// OpenSSL linked through vcpkg
-#include <openssl/opensslv.h>
+#include "flow_config.hpp"
+#include "flow_status_function.hpp"
+
+#include "duckdb.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 
 namespace duckdb {
 
-inline void DuckdbQueryFlowScalarFun(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &name_vector = args.data[0];
-	UnaryExecutor::Execute<string_t, string_t>(name_vector, result, args.size(), [&](string_t name) {
-		return StringVector::AddString(result, "...........🦆 " + name.GetString());
-	});
-}
-
-inline void DuckdbQueryFlowOpenSSLVersionScalarFun(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &name_vector = args.data[0];
-	UnaryExecutor::Execute<string_t, string_t>(name_vector, result, args.size(), [&](string_t name) {
-		return StringVector::AddString(result, "DuckdbQueryFlow " + name.GetString() +
-		                                           ", my linked OpenSSL version is " + OPENSSL_VERSION_TEXT);
-	});
-}
-
 static void LoadInternal(ExtensionLoader &loader) {
-	// Register a scalar function
-	auto duckdb_query_flow_scalar_function =
-	    ScalarFunction("duckdb_query_flow", {LogicalType::VARCHAR}, LogicalType::VARCHAR, DuckdbQueryFlowScalarFun);
-
-	loader.RegisterFunction(duckdb_query_flow_scalar_function);
-
-	// Register another scalar function
-	auto duckdb_query_flow_openssl_version_scalar_function =
-	    ScalarFunction("duckdb_query_flow_openssl_version", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
-	                   DuckdbQueryFlowOpenSSLVersionScalarFun);
-	loader.RegisterFunction(duckdb_query_flow_openssl_version_scalar_function);
+	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	FlowConfig::Register(config);
+	RegisterFlowStatusFunction(loader);
 }
 
 void DuckdbQueryFlowExtension::Load(ExtensionLoader &loader) {

@@ -1,23 +1,25 @@
 # name: test/sql/duckdb_query_flow.test
-# description: test duckdb_query_flow extension
+# description: the extension loads and query_flow_status() reports the default configuration
 # group: [sql]
 
-# Before we load the extension, this will fail
 statement error
-SELECT duckdb_query_flow('Sam');
+SELECT * FROM query_flow_status();
 ----
-Catalog Error: Scalar Function with name duckdb_query_flow does not exist!
+query_flow_status does not exist
 
-# Require statement will ensure this test is run with this extension loaded
 require duckdb_query_flow
 
-# Confirm the extension works
-query I
-SELECT duckdb_query_flow('Sam');
+query TTII
+SELECT mode, enabled, sample_ms, max_history FROM query_flow_status();
 ----
-...........🦆 Sam
+off	false	100	64
+
+query TTT
+SELECT current_setting('query_flow_mode'), current_setting('query_flow_sample_ms'), current_setting('query_flow_max_history');
+----
+off	100	64
 
 query I
-SELECT duckdb_query_flow_openssl_version('Michael') ILIKE 'DuckdbQueryFlow Michael, my linked OpenSSL version is OpenSSL%';
+SELECT count(*) FROM duckdb_settings() WHERE name LIKE 'query_flow_%';
 ----
-true
+3

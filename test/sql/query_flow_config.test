@@ -1,0 +1,155 @@
+# name: test/sql/query_flow_config.test
+# description: validation and scoping of the query_flow_* settings
+# group: [sql]
+
+require duckdb_query_flow
+
+# query_flow_mode accepts off / observe / tap case-insensitively and stores them lowercased
+
+statement ok
+SET query_flow_mode = 'OBSERVE';
+
+query TT
+SELECT mode, enabled FROM query_flow_status();
+----
+observe	true
+
+statement ok
+SET query_flow_mode = 'tap';
+
+query TT
+SELECT mode, enabled FROM query_flow_status();
+----
+tap	true
+
+statement error
+SET query_flow_mode = 'verbose';
+----
+Invalid value 'verbose' for query_flow_mode, expected one of: off, observe, tap
+
+statement error
+SET query_flow_mode = NULL;
+----
+query_flow_mode cannot be NULL
+
+# a rejected value leaves the previous one in place
+query T
+SELECT mode FROM query_flow_status();
+----
+tap
+
+statement ok
+RESET query_flow_mode;
+
+query TT
+SELECT mode, enabled FROM query_flow_status();
+----
+off	false
+
+# query_flow_mode can also be set globally, a session value takes precedence
+
+statement ok
+SET GLOBAL query_flow_mode = 'observe';
+
+query T
+SELECT mode FROM query_flow_status();
+----
+observe
+
+statement ok
+SET SESSION query_flow_mode = 'tap';
+
+query T
+SELECT mode FROM query_flow_status();
+----
+tap
+
+statement ok
+RESET SESSION query_flow_mode;
+
+statement ok
+RESET GLOBAL query_flow_mode;
+
+query T
+SELECT mode FROM query_flow_status();
+----
+off
+
+# query_flow_sample_ms must be at least 10
+
+statement ok
+SET query_flow_sample_ms = 10;
+
+query I
+SELECT sample_ms FROM query_flow_status();
+----
+10
+
+statement ok
+SET query_flow_sample_ms = 250;
+
+query I
+SELECT sample_ms FROM query_flow_status();
+----
+250
+
+statement error
+SET query_flow_sample_ms = 9;
+----
+query_flow_sample_ms must be at least 10, got 9
+
+statement error
+SET query_flow_sample_ms = -1;
+----
+query_flow_sample_ms must be at least 10, got -1
+
+statement error
+SET query_flow_sample_ms = NULL;
+----
+query_flow_sample_ms cannot be NULL
+
+statement error
+SET SESSION query_flow_sample_ms = 50;
+----
+cannot be set as a session variable
+
+query I
+SELECT sample_ms FROM query_flow_status();
+----
+250
+
+statement ok
+RESET query_flow_sample_ms;
+
+query I
+SELECT sample_ms FROM query_flow_status();
+----
+100
+
+# query_flow_max_history must be at least 1
+
+statement ok
+SET query_flow_max_history = 1;
+
+query I
+SELECT max_history FROM query_flow_status();
+----
+1
+
+statement error
+SET query_flow_max_history = 0;
+----
+query_flow_max_history must be at least 1, got 0
+
+statement error
+SET SESSION query_flow_max_history = 8;
+----
+cannot be set as a session variable
+
+statement ok
+RESET query_flow_max_history;
+
+query I
+SELECT max_history FROM query_flow_status();
+----
+64

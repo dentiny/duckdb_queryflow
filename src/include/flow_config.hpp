@@ -1,0 +1,44 @@
+#pragma once
+
+#include "duckdb.hpp"
+
+namespace duckdb {
+
+enum class FlowMode : uint8_t {
+	//! Extension is loaded but does not observe queries
+	OFF,
+	//! Passive observation: lifecycle hooks and live metrics sampling, the query plan is untouched
+	OBSERVE,
+	//! OBSERVE plus pass-through tap operators inserted into the optimized plan for per-edge throughput
+	TAP
+};
+
+string FlowModeToString(FlowMode mode);
+FlowMode FlowModeFromString(const string &mode);
+
+struct FlowConfig {
+	static constexpr const char *MODE_OPTION = "query_flow_mode";
+	static constexpr const char *SAMPLE_MS_OPTION = "query_flow_sample_ms";
+	static constexpr const char *MAX_HISTORY_OPTION = "query_flow_max_history";
+
+	static constexpr FlowMode DEFAULT_MODE = FlowMode::OFF;
+	static constexpr int64_t DEFAULT_SAMPLE_MS = 100;
+	static constexpr int64_t MIN_SAMPLE_MS = 10;
+	static constexpr int64_t DEFAULT_MAX_HISTORY = 64;
+	static constexpr int64_t MIN_MAX_HISTORY = 1;
+
+	FlowMode mode = DEFAULT_MODE;
+	int64_t sample_ms = DEFAULT_SAMPLE_MS;
+	int64_t max_history = DEFAULT_MAX_HISTORY;
+
+	bool Enabled() const {
+		return mode != FlowMode::OFF;
+	}
+
+	//! Registers all query_flow_* options in the database config
+	static void Register(DBConfig &config);
+	//! Reads the effective query_flow_* settings for the given client
+	static FlowConfig Get(const ClientContext &context);
+};
+
+} // namespace duckdb

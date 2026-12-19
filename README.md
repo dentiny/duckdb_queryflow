@@ -17,7 +17,7 @@ git clone https://github.com/Microsoft/vcpkg.git
 ./vcpkg/bootstrap-vcpkg.sh
 export VCPKG_TOOLCHAIN_PATH=`pwd`/vcpkg/scripts/buildsystems/vcpkg.cmake
 ```
-Note: VCPKG is only required for extensions that want to rely on it for dependency management. If you want to develop an extension without dependencies, or want to do your own dependency management, just skip this step. Note that the example extension uses VCPKG to build with a dependency for instructive purposes, so when skipping this step the build may not work without removing the dependency.
+Note: this extension currently has no third-party dependencies, so VCPKG is optional and this step can be skipped.
 
 ### Build steps
 Now to build the extension, run:
@@ -37,15 +37,23 @@ The main binaries that will be built are:
 ## Running the extension
 To run the extension code, simply start the shell with `./build/release/duckdb`.
 
-Now we can use the features from the extension directly in DuckDB. The template contains a single scalar function `duckdb_query_flow()` that takes a string arguments and returns a string:
+### Settings
+| Setting | Scope | Default | Description |
+|---|---|---|---|
+| `query_flow_mode` | session or global | `off` | `off`, `observe` (lifecycle hooks and live metrics, plan untouched) or `tap` (`observe` plus per-edge plan taps) |
+| `query_flow_sample_ms` | global | `100` | Sampling interval in milliseconds, at least `10` |
+| `query_flow_max_history` | global | `64` | Number of queries kept in the history, at least `1` |
+
+`query_flow_status()` reports the effective configuration:
 ```
-D select duckdb_query_flow('Jane') as result;
-┌────────────────────┐
-│       result       │
-│      varchar       │
-├────────────────────┤
-│ ...........🦆 Jane │
-└────────────────────┘
+D SET query_flow_mode = 'observe';
+D SELECT * FROM query_flow_status();
+┌─────────┬─────────┬───────────┬─────────────┐
+│  mode   │ enabled │ sample_ms │ max_history │
+│ varchar │ boolean │   int64   │    int64    │
+├─────────┼─────────┼───────────┼─────────────┤
+│ observe │ true    │       100 │          64 │
+└─────────┴─────────┴───────────┴─────────────┘
 ```
 
 ## Running the tests
