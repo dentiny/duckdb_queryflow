@@ -96,13 +96,14 @@ FROM query_flow_frames(42);
 
 ### Plans
 Once DuckDB's optimizers are done with a statement of an observed query, the topology of its optimized logical plan is
-recorded, without changing the plan. `query_flow_plan([query_id])` lists the operators (`node_id`, numbered in preorder
+recorded. `query_flow_plan([query_id])` lists the operators (`node_id`, numbered in preorder
 so the root is 0, `operator_type`, `operator_name`, `estimated_cardinality` and the EXPLAIN `details`) and
 `query_flow_plan_edges([query_id])` the edges between them, from `producer_node_id` to `consumer_node_id`:
 - `kind` is `child` for an operator feeding its parent, `cte_scan` for a materialized CTE feeding an operator scanning
   it, and `recursive_cte_scan` for a recursive CTE feeding the scan of its working table, which closes a cycle.
 - `join_side` is `build` for the input a join materializes (its right input) and `probe` for the input streamed
   through it. Range joins may materialize both inputs, and delim joins are not labelled.
+- `tapped` tells whether the edge carries a tap, see [Taps](#taps).
 
 Statements are identified by `statement_index`. Only statements DuckDB optimizes while they run have a plan: executing
 a prepared statement reuses the plan optimized when it was prepared, and nothing is optimized while `enable_optimizer`
@@ -111,6 +112,27 @@ is off or the `extension` optimizer is disabled.
 SELECT n.node_id, n.operator_name, e.join_side, n.estimated_cardinality
 FROM query_flow_plan(42) n
 LEFT JOIN query_flow_plan_edges(42) e ON e.producer_node_id = n.node_id AND e.kind = 'child';
+```
+
+### Taps
+In `tap` mode, the recorded plan is also changed: a tap, a pass-through operator counting the rows and chunks flowing
+through it, is placed on `child` edges between an operator and its parent. A tap emits its input unchanged without
+copying it, so the query returns the same results. An edge is only tapped where the tap cannot change how DuckDB plans
+or executes the query, so some edges stay untapped:
+- Nothing below an `EXPLAIN` (the explained plan stays as it is), a `PREPARE` (its plan is kept for later queries) or
+  a recursive CTE (DuckDB could no longer reuse the pipelines of the recursion across iterations).
+- The inputs of positional joins, delim joins, materialized CTEs, and of the operators writing to a table (`INSERT`,
+  `UPDATE`, `DELETE`, `MERGE INTO`, `CREATE TABLE AS`), and the output of CTE scans, since their planning looks at
+  these operators.
+- The chain of projections from a `LIMIT` down to a scan or an aggregate, and the chain of projections and filters
+  from an aggregate, a window or an AsOf join down to a scan reporting its partitions, such as a scan of hive
+  partitioned files, which their planning looks through.
+- The inputs and output of operators of other extensions.
+
+```sql
+SET query_flow_mode = 'tap';
+SELECT g, count(*) FROM t GROUP BY g;
+SELECT edge_id, producer_node_id, consumer_node_id, tapped FROM query_flow_plan_edges(42) WHERE kind = 'child';
 ```
 
 ## Running the tests

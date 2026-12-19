@@ -14,7 +14,11 @@ class LogicalFlowTap : public LogicalExtensionOperator {
 public:
 	static constexpr const char *OPERATOR_NAME = "QUERY_FLOW_TAP";
 
-	LogicalFlowTap(unique_ptr<LogicalOperator> child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters);
+	LogicalFlowTap(idx_t edge_id, shared_ptr<FlowEdgeCounters> counters);
+
+	//! Places a tap between child and its parent by replacing child with a tap over it. If it throws, child is left
+	//! untouched
+	static void Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters);
 
 	//! Edge of the FlowPlan the tap counts
 	idx_t edge_id;

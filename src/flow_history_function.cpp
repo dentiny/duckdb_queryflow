@@ -302,7 +302,7 @@ unique_ptr<FunctionData> FlowPlanEdgesBind(ClientContext &context, TableFunction
                                            vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 8;
+	constexpr idx_t COLUMN_COUNT = 9;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -322,6 +322,8 @@ unique_ptr<FunctionData> FlowPlanEdgesBind(ClientContext &context, TableFunction
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("join_side");
 	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("tapped");
+	return_types.emplace_back(LogicalType::BOOLEAN);
 
 	return BindHistoryData(input);
 }
@@ -341,6 +343,7 @@ void FlowPlanEdgesFunction(ClientContext &context, TableFunctionInput &data_p, D
 		    output.data[6].Append(Value(FlowPlanEdgeKindToString(edge.kind)));
 		    output.data[7].Append(edge.join_side == FlowJoinSide::NONE ? Value(LogicalType::VARCHAR)
 		                                                               : Value(FlowJoinSideToString(edge.join_side)));
+		    output.data[8].Append(Value::BOOLEAN(edge.counters != nullptr));
 	    });
 }
 

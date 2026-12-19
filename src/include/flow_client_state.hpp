@@ -1,5 +1,6 @@
 #pragma once
 
+#include "flow_config.hpp"
 #include "flow_history.hpp"
 #include "flow_sampler.hpp"
 #include "flow_thread_tracker.hpp"
@@ -28,8 +29,8 @@ public:
 	void OnTaskStop(ClientContext &context) override;
 
 	//! Called once DuckDB optimized the plan of the current statement. Records the plan topology if the query is
-	//! observed, leaving the plan untouched
-	void PlanOptimized(ClientContext &context, const LogicalOperator &plan);
+	//! observed, and taps the plan if it is observed in tap mode
+	void PlanOptimized(ClientContext &context, LogicalOperator &plan);
 
 private:
 	//! Stops observing the query of the context and returns its record, or null if the sampler did not observe it
@@ -41,6 +42,8 @@ private:
 	shared_ptr<FlowThreadTracker> thread_tracker;
 	//! Set while the query of the connection is observed by the sampler
 	optional_ptr<ClientContext> observed_context;
+	//! Mode the observed query began in, which it keeps even if it changes the setting
+	FlowMode observed_mode = FlowMode::OFF;
 };
 
 //! Attaches a FlowClientState to every connection opened after the extension is loaded

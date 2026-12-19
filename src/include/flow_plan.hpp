@@ -1,5 +1,7 @@
 #pragma once
 
+#include "flow_edge_counters.hpp"
+
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
@@ -47,6 +49,9 @@ struct FlowPlanEdge {
 	optional_idx child_index;
 	FlowPlanEdgeKind kind = FlowPlanEdgeKind::CHILD;
 	FlowJoinSide join_side = FlowJoinSide::NONE;
+	//! Shared with the tap placed on the edge, which keeps adding to them while the statement runs. Null if the edge
+	//! is not tapped
+	shared_ptr<FlowEdgeCounters> counters;
 };
 
 //! Topology of the optimized logical plan of one statement. Node ids are positions in nodes, numbered in preorder so
