@@ -80,7 +80,7 @@ void FlowConfig::Register(DBConfig &config) {
 	                          GlobalOnlyOption("Query flow sampling interval in milliseconds", LogicalType::BIGINT,
 	                                           SetSampleMs, Value::BIGINT(DEFAULT_SAMPLE_MS)));
 	config.AddExtensionOption(MAX_HISTORY_OPTION,
-	                          GlobalOnlyOption("Maximum number of queries kept in the query flow history",
+	                          GlobalOnlyOption("Maximum number of queries kept in the in-memory query flow history",
 	                                           LogicalType::BIGINT, SetMaxHistory, Value::BIGINT(DEFAULT_MAX_HISTORY)));
 }
 

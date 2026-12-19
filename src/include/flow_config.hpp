@@ -22,13 +22,18 @@ struct FlowConfig {
 	static constexpr const char *MAX_HISTORY_OPTION = "query_flow_max_history";
 
 	static constexpr FlowMode DEFAULT_MODE = FlowMode::OFF;
+	//! Interval between two samples of a running query, in milliseconds
 	static constexpr int64_t DEFAULT_SAMPLE_MS = 100;
 	static constexpr int64_t MIN_SAMPLE_MS = 10;
+	//! Number of finished queries retained in the history. The history is kept in memory only, shared by all
+	//! connections of the database, and lost when the database is closed; the oldest query is evicted when full
 	static constexpr int64_t DEFAULT_MAX_HISTORY = 64;
 	static constexpr int64_t MIN_MAX_HISTORY = 1;
 
 	FlowMode mode = DEFAULT_MODE;
+	//! Sampling interval in milliseconds, see DEFAULT_SAMPLE_MS
 	int64_t sample_ms = DEFAULT_SAMPLE_MS;
+	//! Maximum number of in-memory history entries, see DEFAULT_MAX_HISTORY
 	int64_t max_history = DEFAULT_MAX_HISTORY;
 
 	bool Enabled() const {
