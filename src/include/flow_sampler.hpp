@@ -14,6 +14,23 @@ namespace duckdb {
 
 class ClientContext;
 
+//! An observed query that is still running, with its latest frames
+struct FlowActiveQuery {
+	idx_t query_id = DConstants::INVALID_INDEX;
+	connection_t connection_id = DConstants::INVALID_INDEX;
+	string query;
+	FlowMode mode = FlowMode::OFF;
+	idx_t statement_index = 0;
+	//! See FlowMonotonicNanos
+	int64_t start_ns = 0;
+	//! Frames sampled so far, including the baseline frame
+	idx_t frame_count = 0;
+	FlowFrame latest_frame;
+	//! The frame before latest_frame if it was taken in the same statement, so that the counters of the two can be
+	//! differenced into rates
+	unique_ptr<FlowFrame> previous_frame;
+};
+
 //! Periodically captures a frame of every observed query on a background thread, which starts with the first
 //! observed query and sleeps while none is running.
 //! A query is observed between Begin and End, both called by the connection running it. The sampler only touches a
@@ -35,6 +52,8 @@ public:
 	void SetStatementPlan(ClientContext &context, unique_ptr<FlowPlan> plan) DUCKDB_EXCLUDES(lock);
 	//! Stops observing the query of the context and returns its record, or null if it is not observed
 	unique_ptr<FlowQueryRecord> End(ClientContext &context) DUCKDB_EXCLUDES(lock);
+	//! The observed queries of all connections, in no particular order
+	vector<FlowActiveQuery> Active() DUCKDB_EXCLUDES(lock);
 
 	static idx_t CurrentStatementIndex(const FlowQueryRecord &record);
 	//! Appends the tapped edges of the plan of the statement the frame was taken in, if that statement is optimized
