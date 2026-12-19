@@ -9,28 +9,31 @@ class ClientContext;
 //! Metrics of a running query at one point in time. Counters are cumulative and never converted into rates here:
 //! consumers derive rates from the difference between consecutive frames, so a dropped frame loses no data
 struct FlowFrame {
-	//! Milliseconds since the query began, on the FlowMonotonicNanos time base
-	double t_ms = 0;
+	//! Time since the query began, on the FlowMonotonicNanos time base
+	double elapsed_ms = 0;
 
 	//! Progress as computed by DuckDB's progress bar. Only maintained while enable_progress_bar is on, otherwise the
 	//! percentage stays at -1 and the row counts at 0
 	double progress_percentage = -1;
-	uint64_t rows_processed = 0;
-	uint64_t total_rows_to_process = 0;
+	uint64_t progress_rows_processed = 0;
+	uint64_t progress_rows_total = 0;
 
-	//! Live query metrics, cumulative since the current statement of the query began
-	uint64_t bytes_read = 0;
-	uint64_t bytes_written = 0;
-	uint64_t read_operations = 0;
-	uint64_t write_operations = 0;
-	double read_time_s = 0;
-	double write_time_s = 0;
-	uint64_t bytes_spilled = 0;
-	uint64_t memory_allocated = 0;
+	//! File system reads and writes issued by the query, cumulative since its current statement began. The seconds
+	//! are the time spent inside read and write calls summed over all threads, so they can exceed the elapsed time
+	uint64_t file_read_bytes = 0;
+	uint64_t file_read_calls = 0;
+	double file_read_seconds = 0;
+	uint64_t file_write_bytes = 0;
+	uint64_t file_write_calls = 0;
+	double file_write_seconds = 0;
+
+	//! Memory of the query, cumulative since its current statement began
+	uint64_t spilled_bytes = 0;
+	uint64_t allocated_bytes = 0;
 
 	//! Database-wide gauges, shared by all queries running concurrently
-	uint64_t buffer_pool_memory = 0;
-	uint64_t temp_storage_bytes = 0;
+	uint64_t buffer_pool_used_bytes = 0;
+	uint64_t temp_storage_used_bytes = 0;
 };
 
 class FlowSnapshotCollector {

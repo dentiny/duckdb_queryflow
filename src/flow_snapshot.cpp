@@ -26,27 +26,27 @@ typename METRIC::METRIC_TYPE ReadMetric(const profiler_metrics_t &metrics) {
 
 FlowFrame FlowSnapshotCollector::Capture(ClientContext &context, int64_t query_start_ns) {
 	FlowFrame frame;
-	frame.t_ms = static_cast<double>(FlowMonotonicNanos() - query_start_ns) / 1e6;
+	frame.elapsed_ms = static_cast<double>(FlowMonotonicNanos() - query_start_ns) / 1e6;
 
 	auto progress = context.GetQueryProgress();
 	frame.progress_percentage = progress.GetPercentage();
-	frame.rows_processed = progress.GetRowsProcessed();
-	frame.total_rows_to_process = progress.GetTotalRowsToProcess();
+	frame.progress_rows_processed = progress.GetRowsProcessed();
+	frame.progress_rows_total = progress.GetTotalRowsToProcess();
 
 	auto metrics = context.GetLiveQueryMetrics();
-	frame.bytes_read = ReadMetric<MetricIOTotalBytesRead>(metrics);
-	frame.bytes_written = ReadMetric<MetricIOTotalBytesWritten>(metrics);
-	frame.read_operations = ReadMetric<MetricIOTotalReadOperations>(metrics);
-	frame.write_operations = ReadMetric<MetricIOTotalWriteOperations>(metrics);
-	frame.read_time_s = ReadMetric<MetricIOTotalReadTime>(metrics);
-	frame.write_time_s = ReadMetric<MetricIOTotalWriteTime>(metrics);
-	frame.bytes_spilled = ReadMetric<MetricSystemTotalBytesSpilled>(metrics);
-	frame.memory_allocated = ReadMetric<MetricSystemTotalMemoryAllocated>(metrics);
+	frame.file_read_bytes = ReadMetric<MetricIOTotalBytesRead>(metrics);
+	frame.file_read_calls = ReadMetric<MetricIOTotalReadOperations>(metrics);
+	frame.file_read_seconds = ReadMetric<MetricIOTotalReadTime>(metrics);
+	frame.file_write_bytes = ReadMetric<MetricIOTotalBytesWritten>(metrics);
+	frame.file_write_calls = ReadMetric<MetricIOTotalWriteOperations>(metrics);
+	frame.file_write_seconds = ReadMetric<MetricIOTotalWriteTime>(metrics);
+	frame.spilled_bytes = ReadMetric<MetricSystemTotalBytesSpilled>(metrics);
+	frame.allocated_bytes = ReadMetric<MetricSystemTotalMemoryAllocated>(metrics);
 
 	auto &buffer_manager = BufferManager::GetBufferManager(context);
 	// Without flushing the per-thread caches the reading is off by at most 2 MiB, but takes a single atomic load
-	frame.buffer_pool_memory = buffer_manager.GetBufferPool().GetUsedMemory(false);
-	frame.temp_storage_bytes = buffer_manager.GetUsedSwap();
+	frame.buffer_pool_used_bytes = buffer_manager.GetBufferPool().GetUsedMemory(false);
+	frame.temp_storage_used_bytes = buffer_manager.GetUsedSwap();
 	return frame;
 }
 
