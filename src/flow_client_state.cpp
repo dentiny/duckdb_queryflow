@@ -11,9 +11,10 @@ namespace duckdb {
 namespace {
 
 //! DuckDB resets the progress before QueryEnd, so the final frame keeps the last progress that was observed
-void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record) {
+void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record, const FlowThreadTracker &thread_tracker) {
 	auto frame = FlowSnapshotCollector::Capture(context, record.start_ns);
 	frame.statement_index = FlowSampler::CurrentStatementIndex(record);
+	thread_tracker.Capture(frame);
 	if (!record.frames.empty()) {
 		auto &last = record.frames.back();
 		frame.progress_percentage = last.progress_percentage;
@@ -26,20 +27,27 @@ void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record) {
 } // namespace
 
 FlowClientState::FlowClientState(shared_ptr<FlowHistoryStore> history_p, shared_ptr<FlowSampler> sampler_p)
-    : history(std::move(history_p)), sampler(std::move(sampler_p)) {
+    : history(std::move(history_p)), sampler(std::move(sampler_p)),
+      thread_tracker(make_shared_ptr<FlowThreadTracker>()) {
 }
 
 FlowClientState::~FlowClientState() {
 	// Normally QueryEnd already stopped the observation, unless the context is destroyed during stack unwinding
 	if (observed_context) {
-		sampler->End(*observed_context);
+		StopObserving(*observed_context);
 	}
+}
+
+unique_ptr<FlowQueryRecord> FlowClientState::StopObserving(ClientContext &context) {
+	observed_context = nullptr;
+	auto record = sampler->End(context);
+	thread_tracker->End();
+	return record;
 }
 
 void FlowClientState::QueryBegin(ClientContext &context) {
 	if (observed_context) {
-		sampler->End(*observed_context);
-		observed_context = nullptr;
+		StopObserving(*observed_context);
 	}
 	// Observing a query must never fail it
 	try {
@@ -56,9 +64,12 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		record->mode = config.mode;
 		record->start_ns = FlowMonotonicNanos();
 		record->frames.push_back(FlowSnapshotCollector::CaptureBaseline(context));
-		sampler->Begin(context, std::move(record), NumericCast<idx_t>(config.sample_ms));
+		// Begins before the sampler can capture the query, so no frame shows the threads of the previous query
+		thread_tracker->Begin();
+		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));
 		observed_context = &context;
 	} catch (...) { // NOLINT
+		thread_tracker->End();
 	}
 }
 
@@ -72,10 +83,9 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	if (!observed_context) {
 		return;
 	}
-	observed_context = nullptr;
 	// QueryEnd also runs while a connection is being destroyed, so it must not throw
 	try {
-		auto record = sampler->End(context);
+		auto record = StopObserving(context);
 		if (!record) {
 			return;
 		}
@@ -87,9 +97,24 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 		} else {
 			record->status = FlowQueryStatus::SUCCEEDED;
 		}
-		AppendFinalFrame(context, *record);
+		AppendFinalFrame(context, *record, *thread_tracker);
 		auto max_history = NumericCast<idx_t>(FlowConfig::Get(context).max_history);
 		history->Push(shared_ptr<const FlowQueryRecord>(std::move(record)), max_history);
+	} catch (...) { // NOLINT
+	}
+}
+
+// An exception thrown here would fail the task, and with it the query
+void FlowClientState::OnTaskStart(ClientContext &context) {
+	try {
+		thread_tracker->TaskStart();
+	} catch (...) { // NOLINT
+	}
+}
+
+void FlowClientState::OnTaskStop(ClientContext &context) {
+	try {
+		thread_tracker->TaskStop();
 	} catch (...) { // NOLINT
 	}
 }

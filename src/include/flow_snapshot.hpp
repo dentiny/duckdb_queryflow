@@ -6,6 +6,16 @@ namespace duckdb {
 
 class ClientContext;
 
+//! One OS thread that executed tasks of a query
+struct FlowThreadFrame {
+	//! OS thread id, 0 if the platform has none
+	uint64_t os_thread_id = 0;
+	//! CPU time the thread spent executing tasks of the query, cumulative since the query began
+	uint64_t cpu_time_ns = 0;
+	//! Whether the thread was executing a task of the query when the frame was taken
+	bool running = false;
+};
+
 //! Metrics of a running query at one point in time. Counters are cumulative and never converted into rates here:
 //! consumers derive rates from the difference between consecutive frames, so a dropped frame loses no data
 struct FlowFrame {
@@ -37,6 +47,14 @@ struct FlowFrame {
 	//! Database-wide gauges, shared by all queries running concurrently
 	uint64_t buffer_pool_used_bytes = 0;
 	uint64_t temp_storage_used_bytes = 0;
+
+	//! CPU time spent executing tasks of the query, summed over its threads. Unlike the counters above it is
+	//! cumulative since the query began, not since the current statement, and always 0 on unsupported platforms
+	uint64_t cpu_time_ns = 0;
+	//! Threads executing a task of the query when the frame was taken
+	idx_t running_thread_count = 0;
+	//! Every thread that executed a task of the query so far, in the order they first did
+	vector<FlowThreadFrame> threads;
 };
 
 class FlowSnapshotCollector {

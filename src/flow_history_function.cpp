@@ -68,6 +68,28 @@ Value NullableId(idx_t id) {
 	return id == DConstants::INVALID_INDEX ? Value(LogicalType::UBIGINT) : Value::UBIGINT(id);
 }
 
+LogicalType ThreadFrameType() {
+	child_list_t<LogicalType> children;
+	children.emplace_back("os_thread_id", LogicalType::UBIGINT);
+	children.emplace_back("cpu_time_ns", LogicalType::UBIGINT);
+	children.emplace_back("running", LogicalType::BOOLEAN);
+	return LogicalType::STRUCT(std::move(children));
+}
+
+Value ThreadFramesValue(const vector<FlowThreadFrame> &threads) {
+	vector<Value> values;
+	values.reserve(threads.size());
+	for (auto &thread : threads) {
+		child_list_t<Value> children;
+		children.emplace_back("os_thread_id", thread.os_thread_id == 0 ? Value(LogicalType::UBIGINT)
+		                                                               : Value::UBIGINT(thread.os_thread_id));
+		children.emplace_back("cpu_time_ns", Value::UBIGINT(thread.cpu_time_ns));
+		children.emplace_back("running", Value::BOOLEAN(thread.running));
+		values.push_back(Value::STRUCT(std::move(children)));
+	}
+	return Value::LIST(ThreadFrameType(), std::move(values));
+}
+
 unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBindInput &input,
                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
@@ -118,7 +140,7 @@ unique_ptr<FunctionData> FlowFramesBind(ClientContext &context, TableFunctionBin
                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 17;
+	constexpr idx_t COLUMN_COUNT = 20;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -156,6 +178,12 @@ unique_ptr<FunctionData> FlowFramesBind(ClientContext &context, TableFunctionBin
 	return_types.emplace_back(LogicalType::UBIGINT);
 	names.emplace_back("temp_storage_used_bytes");
 	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("cpu_time_ns");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("running_thread_count");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("threads");
+	return_types.emplace_back(LogicalType::LIST(ThreadFrameType()));
 
 	return BindHistoryData(input);
 }
@@ -189,6 +217,9 @@ void FlowFramesFunction(ClientContext &context, TableFunctionInput &data_p, Data
 		output.data[14].Append(Value::UBIGINT(frame.allocated_bytes));
 		output.data[15].Append(Value::UBIGINT(frame.buffer_pool_used_bytes));
 		output.data[16].Append(Value::UBIGINT(frame.temp_storage_used_bytes));
+		output.data[17].Append(Value::UBIGINT(frame.cpu_time_ns));
+		output.data[18].Append(Value::UBIGINT(frame.running_thread_count));
+		output.data[19].Append(ThreadFramesValue(frame.threads));
 		state.frame_offset++;
 		count++;
 	}
