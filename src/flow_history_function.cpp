@@ -38,9 +38,9 @@ struct FlowHistoryBindData : public TableFunctionData {
 struct FlowHistoryState : public GlobalTableFunctionState {
 	vector<shared_ptr<const FlowQueryRecord>> records;
 	idx_t record_offset = 0;
-	//! Plan of the current record, for the functions listing plan nodes or edges
-	idx_t plan_offset = 0;
-	//! Frame, node or edge within the current record or plan
+	//! Plan or frame of the current record, for the functions listing the nodes or edges of plans or frames
+	idx_t group_offset = 0;
+	//! Frame of the current record, or node or edge of the current plan or frame
 	idx_t item_offset = 0;
 };
 
@@ -229,30 +229,35 @@ void FlowFramesFunction(ClientContext &context, TableFunctionInput &data_p, Data
 	}
 }
 
-//! Emits a row per item of every plan of the retained queries, where GET_ITEMS returns the nodes or the edges of a
-//! plan and EMIT_ROW appends one of them to the output
-template <class GET_ITEMS, class EMIT_ROW>
-void ScanPlanItems(FlowHistoryState &state, GET_ITEMS get_items, EMIT_ROW emit_row) {
+//! Emits a row per item of every group of the retained queries, where GET_GROUPS returns the groups of a record (its
+//! plans or frames), GET_ITEMS the items of a group (nodes or edges) and EMIT_ROW appends one item to the output
+template <class GET_GROUPS, class GET_ITEMS, class EMIT_ROW>
+void ScanNestedItems(FlowHistoryState &state, GET_GROUPS get_groups, GET_ITEMS get_items, EMIT_ROW emit_row) {
 	idx_t count = 0;
 	while (state.record_offset < state.records.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &record = *state.records[state.record_offset];
-		if (state.plan_offset >= record.plans.size()) {
+		auto &groups = get_groups(record);
+		if (state.group_offset >= groups.size()) {
 			state.record_offset++;
-			state.plan_offset = 0;
+			state.group_offset = 0;
 			state.item_offset = 0;
 			continue;
 		}
-		auto &plan = *record.plans[state.plan_offset];
-		auto &items = get_items(plan);
+		auto &group = groups[state.group_offset];
+		auto &items = get_items(group);
 		if (state.item_offset >= items.size()) {
-			state.plan_offset++;
+			state.group_offset++;
 			state.item_offset = 0;
 			continue;
 		}
-		emit_row(record, plan, state.item_offset, items[state.item_offset]);
+		emit_row(record, state.group_offset, group, state.item_offset, items[state.item_offset]);
 		state.item_offset++;
 		count++;
 	}
+}
+
+const vector<shared_ptr<const FlowPlan>> &GetPlans(const FlowQueryRecord &record) {
+	return record.plans;
 }
 
 unique_ptr<FunctionData> FlowPlanBind(ClientContext &context, TableFunctionBindInput &input,
@@ -283,9 +288,12 @@ unique_ptr<FunctionData> FlowPlanBind(ClientContext &context, TableFunctionBindI
 
 void FlowPlanFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<FlowHistoryState>();
-	ScanPlanItems(
-	    state, [](const FlowPlan &plan) -> const vector<FlowPlanNode> & { return plan.nodes; },
-	    [&](const FlowQueryRecord &record, const FlowPlan &plan, idx_t node_id, const FlowPlanNode &node) {
+	ScanNestedItems(
+	    state, GetPlans,
+	    [](const shared_ptr<const FlowPlan> &plan) -> const vector<FlowPlanNode> & { return plan->nodes; },
+	    [&](const FlowQueryRecord &record, idx_t, const shared_ptr<const FlowPlan> &plan_p, idx_t node_id,
+	        const FlowPlanNode &node) {
+		    auto &plan = *plan_p;
 		    output.data[0].Append(NullableId(record.query_id));
 		    output.data[1].Append(Value::UBIGINT(plan.statement_index));
 		    output.data[2].Append(Value::UBIGINT(node_id));
@@ -330,9 +338,12 @@ unique_ptr<FunctionData> FlowPlanEdgesBind(ClientContext &context, TableFunction
 
 void FlowPlanEdgesFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<FlowHistoryState>();
-	ScanPlanItems(
-	    state, [](const FlowPlan &plan) -> const vector<FlowPlanEdge> & { return plan.edges; },
-	    [&](const FlowQueryRecord &record, const FlowPlan &plan, idx_t edge_id, const FlowPlanEdge &edge) {
+	ScanNestedItems(
+	    state, GetPlans,
+	    [](const shared_ptr<const FlowPlan> &plan) -> const vector<FlowPlanEdge> & { return plan->edges; },
+	    [&](const FlowQueryRecord &record, idx_t, const shared_ptr<const FlowPlan> &plan_p, idx_t edge_id,
+	        const FlowPlanEdge &edge) {
+		    auto &plan = *plan_p;
 		    output.data[0].Append(NullableId(record.query_id));
 		    output.data[1].Append(Value::UBIGINT(plan.statement_index));
 		    output.data[2].Append(Value::UBIGINT(edge_id));
@@ -344,6 +355,46 @@ void FlowPlanEdgesFunction(ClientContext &context, TableFunctionInput &data_p, D
 		    output.data[7].Append(edge.join_side == FlowJoinSide::NONE ? Value(LogicalType::VARCHAR)
 		                                                               : Value(FlowJoinSideToString(edge.join_side)));
 		    output.data[8].Append(Value::BOOLEAN(edge.counters != nullptr));
+	    });
+}
+
+unique_ptr<FunctionData> FlowEdgeFramesBind(ClientContext &context, TableFunctionBindInput &input,
+                                            vector<LogicalType> &return_types, vector<Identifier> &names) {
+	D_ASSERT(names.empty());
+	D_ASSERT(return_types.empty());
+	constexpr idx_t COLUMN_COUNT = 6;
+	names.reserve(COLUMN_COUNT);
+	return_types.reserve(COLUMN_COUNT);
+
+	names.emplace_back("query_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("frame_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("statement_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("edge_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("row_count");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("chunk_count");
+	return_types.emplace_back(LogicalType::UBIGINT);
+
+	return BindHistoryData(input);
+}
+
+void FlowEdgeFramesFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<FlowHistoryState>();
+	ScanNestedItems(
+	    state, [](const FlowQueryRecord &record) -> const vector<FlowFrame> & { return record.frames; },
+	    [](const FlowFrame &frame) -> const vector<FlowEdgeFrame> & { return frame.edges; },
+	    [&](const FlowQueryRecord &record, idx_t frame_index, const FlowFrame &frame, idx_t,
+	        const FlowEdgeFrame &edge) {
+		    output.data[0].Append(NullableId(record.query_id));
+		    output.data[1].Append(Value::UBIGINT(frame_index));
+		    output.data[2].Append(Value::UBIGINT(frame.statement_index));
+		    output.data[3].Append(Value::UBIGINT(edge.edge_id));
+		    output.data[4].Append(Value::UBIGINT(edge.rows));
+		    output.data[5].Append(Value::UBIGINT(edge.chunks));
 	    });
 }
 
@@ -367,6 +418,8 @@ void RegisterFlowHistoryFunctions(ExtensionLoader &loader, shared_ptr<FlowHistor
 	loader.RegisterFunction(CreateFunctionSet("query_flow_plan", FlowPlanFunction, FlowPlanBind, history));
 	loader.RegisterFunction(
 	    CreateFunctionSet("query_flow_plan_edges", FlowPlanEdgesFunction, FlowPlanEdgesBind, history));
+	loader.RegisterFunction(
+	    CreateFunctionSet("query_flow_edge_frames", FlowEdgeFramesFunction, FlowEdgeFramesBind, history));
 }
 
 } // namespace duckdb

@@ -1,0 +1,247 @@
+# name: test/sql/query_flow_edge_frames.test
+# description: Frames report the rows and chunks that went through the tapped edges, exact in the final frame and
+# conserved by the operators passing rows on in every frame
+# group: [sql]
+
+require duckdb_query_flow
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 10 AS g, 'v' || (range % 100) AS s FROM range(10000);
+
+statement ok
+CREATE TABLE u AS SELECT range AS j, range % 10 AS g FROM range(0, 20000, 2);
+
+# Rows and chunks of the tapped edges in the final frame of the query that ended last
+statement ok
+CREATE MACRO previous_query_final_edges() AS TABLE
+WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history())
+SELECT e.producer_node_id, e.consumer_node_id, f.row_count, f.chunk_count
+FROM query_flow_edge_frames() f
+JOIN query_flow_plan_edges() e
+  ON e.query_id = f.query_id AND e.statement_index = f.statement_index AND e.edge_id = f.edge_id
+WHERE f.query_id = (SELECT query_id FROM previous)
+  AND f.frame_index = (SELECT max(frame_index) FROM query_flow_frames() WHERE query_id = (SELECT query_id FROM previous));
+
+# Checks flow conservation in every frame of the query that ended last. A projection or an ORDER BY passes on every row
+# it consumes and a UNION ALL every row of both inputs, so none of them may appear to produce more rows than it
+# consumed, and in the final frame they produce exactly as many. Only operators with all their edges tapped are checked
+statement ok
+CREATE MACRO previous_query_flow_violations() AS TABLE
+WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history()),
+plan_edges AS (
+	SELECT statement_index, edge_id, producer_node_id, consumer_node_id
+	FROM query_flow_plan_edges()
+	WHERE query_id = (SELECT query_id FROM previous) AND kind = 'child'
+),
+input_counts AS (
+	SELECT statement_index, consumer_node_id AS node_id, count(*) AS input_count FROM plan_edges GROUP BY ALL
+),
+nodes AS (
+	SELECT statement_index, node_id, operator_type FROM query_flow_plan() WHERE query_id = (SELECT query_id FROM previous)
+),
+edge_frames AS (
+	SELECT f.frame_index, f.statement_index, e.producer_node_id, e.consumer_node_id, f.row_count
+	FROM query_flow_edge_frames() f
+	JOIN plan_edges e ON e.statement_index = f.statement_index AND e.edge_id = f.edge_id
+	WHERE f.query_id = (SELECT query_id FROM previous)
+),
+flows AS (
+	SELECT downstream.frame_index, any_value(downstream.row_count) AS produced, sum(upstream.row_count) AS consumed
+	FROM edge_frames downstream
+	JOIN nodes n ON n.statement_index = downstream.statement_index AND n.node_id = downstream.producer_node_id
+	JOIN input_counts c ON c.statement_index = downstream.statement_index AND c.node_id = downstream.producer_node_id
+	JOIN edge_frames upstream
+	  ON upstream.frame_index = downstream.frame_index AND upstream.consumer_node_id = downstream.producer_node_id
+	WHERE n.operator_type IN ('PROJECTION', 'ORDER_BY', 'UNION')
+	GROUP BY downstream.frame_index, downstream.statement_index, downstream.producer_node_id
+	HAVING count(*) = any_value(c.input_count)
+)
+SELECT
+	count(*) FILTER (WHERE frame_index = (SELECT max(frame_index) FROM flows)) AS final_checks,
+	count(*) FILTER (WHERE produced > consumed
+	                 OR (frame_index = (SELECT max(frame_index) FROM flows) AND produced <> consumed)) AS violations
+FROM flows;
+
+statement ok
+SET query_flow_mode = 'tap';
+
+# A scan with a filter pushed into it
+query I
+SELECT count(*) FROM (SELECT i, s FROM t WHERE g = 1);
+----
+1000
+
+query III
+SELECT producer_node_id, consumer_node_id, row_count FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	1
+2	1	1000
+3	2	1000
+
+query II
+FROM previous_query_flow_violations();
+----
+1	0
+
+# A scan feeding an aggregate, whose groups are sorted
+query II
+SELECT g, count(*) AS n FROM t WHERE g < 3 GROUP BY g ORDER BY g;
+----
+0	1000
+1	1000
+2	1000
+
+query III
+SELECT producer_node_id, consumer_node_id, row_count FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	3
+2	1	3
+3	2	3
+4	3	3
+5	4	3
+6	5	3000
+7	6	3000
+
+query II
+FROM previous_query_flow_violations();
+----
+5	0
+
+# A UNION ALL of two filtered scans, aggregated and sorted
+query II
+SELECT g, sum(i) FROM (SELECT i, g FROM t WHERE i % 3 = 0 UNION ALL SELECT j, g FROM u WHERE j % 3 = 0) WHERE g < 5 GROUP BY g ORDER BY g;
+----
+0	8331660
+1	1665333
+2	8333670
+3	1669332
+4	8325666
+
+query III
+SELECT producer_node_id, consumer_node_id, row_count FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	5
+2	1	5
+3	2	5
+4	3	5
+5	4	5
+6	5	3667
+7	6	3667
+8	7	1667
+9	8	1667
+10	7	2000
+11	10	2000
+
+query II
+FROM previous_query_flow_violations();
+----
+8	0
+
+# The build side of a join and the rows the join produced. The rows the probe side scans depend on the filters the
+# join pushes into it at runtime
+query I
+SELECT count(*) FROM t JOIN u ON t.i = u.j;
+----
+5000
+
+query III
+SELECT producer_node_id, consumer_node_id, row_count FROM previous_query_final_edges()
+WHERE producer_node_id <> 3 ORDER BY producer_node_id;
+----
+1	0	1
+2	1	5000
+4	2	5000
+
+# Above a LIMIT, only the rows it let through
+query I
+SELECT i + 1 AS k FROM t WHERE i % 2 = 0 LIMIT 10;
+----
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+
+query III
+SELECT producer_node_id, consumer_node_id, row_count FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	10
+
+# Every edge that carried rows carried chunks
+query I
+SELECT count(*) FROM query_flow_edge_frames() WHERE row_count > 0 AND chunk_count = 0;
+----
+0
+
+# A query long enough to be sampled while it runs: its edges only ever grow, and every frame conserves the flow
+query II
+SELECT g, count(*) FROM (SELECT range % 7 AS g FROM range(20000000) UNION ALL SELECT range % 5 FROM range(20000000)) GROUP BY g ORDER BY g;
+----
+0	6857143
+1	6857143
+2	6857143
+3	6857143
+4	6857143
+5	2857143
+6	2857142
+
+query III
+SELECT producer_node_id, consumer_node_id, row_count FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	7
+2	1	7
+3	2	7
+4	3	7
+5	4	7
+6	5	40000000
+7	6	40000000
+8	7	20000000
+9	8	20000000
+10	7	20000000
+11	10	20000000
+
+query II
+FROM previous_query_flow_violations();
+----
+8	0
+
+query I
+SELECT count(*) FROM (
+	SELECT row_count < lag(row_count) OVER (PARTITION BY statement_index, edge_id ORDER BY frame_index) AS decreased
+	FROM query_flow_edge_frames()
+	WHERE query_id = (SELECT max(query_id) FROM query_flow_history())
+)
+WHERE decreased;
+----
+0
+
+# The baseline frame is taken before the plan exists, so it has no edges
+query I
+SELECT count(*) FROM query_flow_edge_frames() WHERE frame_index = 0;
+----
+0
+
+# Observe mode places no taps, so its frames have no edges
+statement ok
+SET query_flow_mode = 'observe';
+
+query I
+SELECT count(*) FROM t WHERE g = 1;
+----
+1000
+
+query I
+SELECT count(*) FROM query_flow_edge_frames() WHERE query_id = (SELECT max(query_id) FROM query_flow_history());
+----
+0

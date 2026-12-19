@@ -114,4 +114,16 @@ unique_ptr<FlowPlan> FlowPlan::Extract(const LogicalOperator &root) {
 	return plan;
 }
 
+void FlowPlan::CaptureEdges(FlowFrame &frame) const {
+	frame.edges.reserve(frame.edges.size() + tapped_edge_ids.size());
+	for (auto edge_id : tapped_edge_ids) {
+		auto &counters = *edges[edge_id].counters;
+		FlowEdgeFrame edge;
+		edge.edge_id = edge_id;
+		edge.rows = counters.rows.load(std::memory_order_relaxed);
+		edge.chunks = counters.chunks.load(std::memory_order_relaxed);
+		frame.edges.push_back(edge);
+	}
+}
+
 } // namespace duckdb

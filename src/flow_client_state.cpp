@@ -16,6 +16,7 @@ void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record, const Flo
 	auto frame = FlowSnapshotCollector::Capture(context, record.start_ns);
 	frame.statement_index = FlowSampler::CurrentStatementIndex(record);
 	thread_tracker.Capture(frame);
+	FlowSampler::CaptureEdges(record, frame);
 	if (!record.frames.empty()) {
 		auto &last = record.frames.back();
 		frame.progress_percentage = last.progress_percentage;
