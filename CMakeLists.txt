@@ -15,8 +15,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include_directories(src/include)
 
-set(EXTENSION_SOURCES src/duckdb_query_flow_extension.cpp src/flow_config.cpp
-                      src/flow_status_function.cpp)
+set(EXTENSION_SOURCES
+    src/duckdb_query_flow_extension.cpp
+    src/flow_client_state.cpp
+    src/flow_config.cpp
+    src/flow_history.cpp
+    src/flow_history_function.cpp
+    src/flow_status_function.cpp
+    src/time_utils.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
