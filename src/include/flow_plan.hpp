@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flow_edge_counters.hpp"
+#include "flow_snapshot.hpp"
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
@@ -61,9 +62,16 @@ struct FlowPlan {
 	idx_t statement_index = 0;
 	vector<FlowPlanNode> nodes;
 	vector<FlowPlanEdge> edges;
+	//! Edges that have counters, downstream first: every edge comes before the edges feeding its producer
+	vector<idx_t> tapped_edge_ids;
 
 	//! Extracts the topology of the plan without modifying it
 	static unique_ptr<FlowPlan> Extract(const LogicalOperator &root);
+
+	//! Appends the counters of the tapped edges to the frame. Taps publish the rows an operator consumed before those
+	//! it produced, and reading downstream first keeps that order in the frame, so that e.g. a projection never
+	//! appears to produce more rows than it consumed
+	void CaptureEdges(FlowFrame &frame) const;
 };
 
 } // namespace duckdb

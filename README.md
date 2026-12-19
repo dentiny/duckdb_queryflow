@@ -135,6 +135,20 @@ SELECT g, count(*) FROM t GROUP BY g;
 SELECT edge_id, producer_node_id, consumer_node_id, tapped FROM query_flow_plan_edges(42) WHERE kind = 'child';
 ```
 
+### Edge throughput
+Every frame also reads the taps of the plan of the current statement. `query_flow_edge_frames([query_id])` lists, for
+each frame and tapped edge, the `row_count` and `chunk_count` that went through the edge so far. Like the other
+counters they are cumulative since the statement began, so the throughput of an edge is the difference between two
+frames. Threads publish their counts every few chunks and when their pipeline ends, so the counts of a running
+statement may lag slightly behind, while those of the final frame are exact. The edges are read downstream first, so
+an operator passing rows on, such as a projection, never appears to produce more rows than it consumed.
+```sql
+SELECT f.frame_index, f.edge_id, e.producer_node_id, e.consumer_node_id, f.row_count
+FROM query_flow_edge_frames(42) f
+JOIN query_flow_plan_edges(42) e USING (query_id, statement_index, edge_id)
+ORDER BY f.frame_index, f.edge_id;
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh

@@ -6,6 +6,8 @@
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 namespace {
@@ -160,8 +162,11 @@ private:
 		auto edge_id = child_edge_ids[child_node_id];
 		D_ASSERT(edge_id.IsValid());
 		auto counters = make_shared_ptr<FlowEdgeCounters>();
+		// Reserved first, so that once the tap is placed its edge is listed without failing
+		flow_plan.tapped_edge_ids.reserve(flow_plan.tapped_edge_ids.size() + 1);
 		LogicalFlowTap::Insert(child, edge_id.GetIndex(), counters);
 		flow_plan.edges[edge_id.GetIndex()].counters = std::move(counters);
+		flow_plan.tapped_edge_ids.push_back(edge_id.GetIndex());
 	}
 
 	FlowPlan &flow_plan;
@@ -177,6 +182,8 @@ private:
 void InsertFlowTaps(LogicalOperator &root, FlowPlan &flow_plan) {
 	FlowTapInserter inserter(flow_plan);
 	inserter.Visit(root, true);
+	// An edge is tapped after the edges of the subtree of its producer, so the reverse order lists it before them
+	std::reverse(flow_plan.tapped_edge_ids.begin(), flow_plan.tapped_edge_ids.end());
 }
 
 } // namespace duckdb

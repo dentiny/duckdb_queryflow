@@ -16,6 +16,14 @@ struct FlowThreadFrame {
 	bool running = false;
 };
 
+//! Rows and chunks that went through one tapped edge of a plan
+struct FlowEdgeFrame {
+	//! Edge of the FlowPlan of the statement the frame was taken in
+	idx_t edge_id = 0;
+	uint64_t rows = 0;
+	uint64_t chunks = 0;
+};
+
 //! Metrics of a running query at one point in time. Counters are cumulative and never converted into rates here:
 //! consumers derive rates from the difference between consecutive frames, so a dropped frame loses no data
 struct FlowFrame {
@@ -55,6 +63,11 @@ struct FlowFrame {
 	idx_t running_thread_count = 0;
 	//! Every thread that executed a task of the query so far, in the order they first did
 	vector<FlowThreadFrame> threads;
+	//! Every tapped edge of the plan of the current statement, cumulative since the statement began, empty until the
+	//! statement is optimized. Each thread publishes what went through a tap every few chunks and when its pipeline
+	//! ends, so the edges of a frame taken while the statement runs may lag behind, but those of its final frame are
+	//! exact
+	vector<FlowEdgeFrame> edges;
 };
 
 class FlowSnapshotCollector {

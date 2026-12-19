@@ -74,6 +74,13 @@ idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
 	return record.statement_count == 0 ? 0 : record.statement_count - 1;
 }
 
+void FlowSampler::CaptureEdges(const FlowQueryRecord &record, FlowFrame &frame) {
+	// Until the statement is optimized, the last plan belongs to a previous statement
+	if (!record.plans.empty() && record.plans.back()->statement_index == frame.statement_index) {
+		record.plans.back()->CaptureEdges(frame);
+	}
+}
+
 void FlowSampler::Run() {
 	annotated_unique_lock<annotated_mutex> guard(lock);
 	// The condition variable calls the predicates with the lock held, which the analysis cannot see through
@@ -106,6 +113,7 @@ void FlowSampler::SampleAll() {
 			auto frame = FlowSnapshotCollector::Capture(entry.first.get(), query.record->start_ns);
 			frame.statement_index = CurrentStatementIndex(*query.record);
 			query.thread_tracker->Capture(frame);
+			CaptureEdges(*query.record, frame);
 			AppendFrame(query, std::move(frame));
 		} catch (...) { // NOLINT
 		}
