@@ -116,7 +116,7 @@ void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &pla
 	try {
 		auto flow_plan = FlowPlan::Extract(plan);
 		if (observed_mode == FlowMode::TAP) {
-			InsertFlowTaps(plan, *flow_plan, observed_track_bytes);
+			InsertFlowTaps(plan, *flow_plan, observed_track_bytes, thread_tracker);
 		}
 		sampler->SetStatementPlan(context, std::move(flow_plan));
 	} catch (...) { // NOLINT

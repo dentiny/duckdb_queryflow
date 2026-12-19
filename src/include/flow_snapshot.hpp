@@ -15,6 +15,11 @@ struct FlowThreadFrame {
 	uint64_t cpu_time_ns = 0;
 	//! Whether the thread was executing a task of the query when the frame was taken
 	bool running = false;
+	//! Tapped edge of the current statement the running thread last passed a chunk along in its current task step,
+	//! invalid if it has not passed any yet, or is not running. The thread is then executing the consumer of that edge
+	//! or an operator after it in the pipeline, up to the next tapped edge, or it is fetching the next chunk from the
+	//! source of the pipeline
+	optional_idx active_edge_id;
 };
 
 //! Rows, chunks and bytes that went through one tapped edge of a plan

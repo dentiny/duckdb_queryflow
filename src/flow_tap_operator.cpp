@@ -1,6 +1,7 @@
 #include "flow_tap_operator.hpp"
 
 #include "flow_chunk_bytes.hpp"
+#include "flow_thread_tracker.hpp"
 
 #include "duckdb/execution/physical_plan_generator.hpp"
 
@@ -60,12 +61,14 @@ private:
 
 } // namespace
 
-LogicalFlowTap::LogicalFlowTap(idx_t edge_id_p, shared_ptr<FlowEdgeCounters> counters_p)
-    : edge_id(edge_id_p), counters(std::move(counters_p)) {
+LogicalFlowTap::LogicalFlowTap(idx_t edge_id_p, shared_ptr<FlowEdgeCounters> counters_p,
+                               shared_ptr<FlowThreadTracker> thread_tracker_p)
+    : edge_id(edge_id_p), counters(std::move(counters_p)), thread_tracker(std::move(thread_tracker_p)) {
 }
 
-void LogicalFlowTap::Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters) {
-	auto tap = make_uniq<LogicalFlowTap>(edge_id, std::move(counters));
+void LogicalFlowTap::Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters,
+                            shared_ptr<FlowThreadTracker> thread_tracker) {
+	auto tap = make_uniq<LogicalFlowTap>(edge_id, std::move(counters), std::move(thread_tracker));
 	tap->types = child->types;
 	// Some joins and samples are planned from the estimated cardinality of their input
 	tap->estimated_cardinality = child->estimated_cardinality;
@@ -90,11 +93,11 @@ optional_ptr<const string> LogicalFlowTap::GetTypeBindingVerificationIdentifier(
 
 PhysicalOperator &LogicalFlowTap::CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) {
 	auto &child = planner.CreatePlan(*children[0]);
-	return planner.Make<PhysicalFlowTap>(child, edge_id, counters, estimated_cardinality);
+	return planner.Make<PhysicalFlowTap>(child, edge_id, counters, thread_tracker, estimated_cardinality);
 }
 
 unique_ptr<LogicalOperator> LogicalFlowTap::Copy(ClientContext &context) const {
-	auto copy = make_uniq<LogicalFlowTap>(edge_id, counters);
+	auto copy = make_uniq<LogicalFlowTap>(edge_id, counters, thread_tracker);
 	copy->children.push_back(children[0]->Copy(context));
 	copy->types = types;
 	copy->estimated_cardinality = estimated_cardinality;
@@ -118,9 +121,10 @@ string LogicalFlowTap::GetExtensionName() const {
 }
 
 PhysicalFlowTap::PhysicalFlowTap(PhysicalPlan &physical_plan, PhysicalOperator &child, idx_t edge_id_p,
-                                 shared_ptr<FlowEdgeCounters> counters_p, idx_t estimated_cardinality)
+                                 shared_ptr<FlowEdgeCounters> counters_p,
+                                 shared_ptr<FlowThreadTracker> thread_tracker_p, idx_t estimated_cardinality)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.GetTypes(), estimated_cardinality),
-      edge_id(edge_id_p), counters(std::move(counters_p)) {
+      edge_id(edge_id_p), counters(std::move(counters_p)), thread_tracker(std::move(thread_tracker_p)) {
 	children.push_back(child);
 }
 
@@ -131,6 +135,7 @@ unique_ptr<OperatorState> PhysicalFlowTap::GetOperatorState(ExecutionContext &co
 OperatorResultType PhysicalFlowTap::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                             GlobalOperatorState &gstate, OperatorState &state) const {
 	chunk.Reference(input);
+	thread_tracker->SetActiveEdge(edge_id);
 	state.Cast<FlowTapState>().Add(input);
 	return OperatorResultType::NEED_MORE_INPUT;
 }

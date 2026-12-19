@@ -84,7 +84,7 @@ FROM query_flow_frames(42);
 
 ### Threads and CPU
 Every frame also lists the OS threads that executed tasks of the query so far (`threads`: `os_thread_id`,
-`cpu_time_ns`, `running`), their total `cpu_time_ns`, and how many of them were executing a task of the query when the
+`cpu_time_ns`, `running`, `active_edge_id`, see [Active edges](#active-edges)), their total `cpu_time_ns`, and how many of them were executing a task of the query when the
 frame was taken (`running_thread_count`). DuckDB's worker threads are shared by all queries, so only the CPU time a
 thread spends executing tasks of the query is attributed to it; work outside of tasks, such as planning, is not
 counted. Unlike the other counters, CPU time is cumulative since the query began. The CPU time of a running task is read
@@ -155,6 +155,24 @@ SELECT f.frame_index, f.edge_id, e.producer_node_id, e.consumer_node_id, f.row_c
 FROM query_flow_edge_frames(42) f
 JOIN query_flow_plan_edges(42) e USING (query_id, statement_index, edge_id)
 ORDER BY f.frame_index, f.edge_id;
+```
+
+### Active edges
+In tap mode, every frame also tells where each running thread is in the plan: its `active_edge_id` is the tapped edge
+of the current statement it last passed a chunk along in its current task step. The thread is then executing the
+consumer of that edge, or an operator after it in the pipeline up to the next tapped edge, or fetching the next chunk
+from the source of the pipeline. It is `NULL` for a thread that is not running, has not passed a chunk along a tapped
+edge since its task step began, or in observe mode. Attributing the CPU time a thread spent between two frames to its
+active edge gives a thread × operator heat map:
+```sql
+WITH frame_threads AS (
+	SELECT frame_index, statement_index, unnest(threads) AS thread FROM query_flow_frames(42)
+)
+SELECT t.frame_index, t.thread.os_thread_id, t.thread.cpu_time_ns, p.operator_type AS consumer
+FROM frame_threads t
+JOIN query_flow_plan_edges(42) e ON e.statement_index = t.statement_index AND e.edge_id = t.thread.active_edge_id
+JOIN query_flow_plan(42) p ON p.statement_index = e.statement_index AND p.node_id = e.consumer_node_id
+ORDER BY t.frame_index, t.thread.os_thread_id;
 ```
 
 ## Running the tests
