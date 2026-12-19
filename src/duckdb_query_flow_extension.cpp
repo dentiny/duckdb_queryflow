@@ -8,10 +8,10 @@
 #include "flow_history_function.hpp"
 #include "flow_status_function.hpp"
 
-#include "duckdb.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/planner/extension_callback.hpp"
 
 namespace duckdb {
 

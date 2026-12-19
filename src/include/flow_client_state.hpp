@@ -2,7 +2,6 @@
 
 #include "flow_history.hpp"
 
-#include "duckdb.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/planner/extension_callback.hpp"
 

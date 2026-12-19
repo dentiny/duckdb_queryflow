@@ -2,10 +2,10 @@
 
 #include "flow_config.hpp"
 
-#include "duckdb.hpp"
+#include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/timestamp_base.hpp"
 
 namespace duckdb {
 

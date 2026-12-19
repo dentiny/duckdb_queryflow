@@ -2,8 +2,6 @@
 
 #include "flow_history.hpp"
 
-#include "duckdb.hpp"
-
 namespace duckdb {
 
 class ExtensionLoader;

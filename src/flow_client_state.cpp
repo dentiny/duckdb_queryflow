@@ -1,6 +1,8 @@
 #include "flow_client_state.hpp"
 
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/main/client_context.hpp"
 
 namespace duckdb {

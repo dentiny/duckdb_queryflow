@@ -1,8 +1,11 @@
 #pragma once
 
-#include "duckdb.hpp"
+#include "duckdb/common/common.hpp"
 
 namespace duckdb {
+
+class ClientContext;
+struct DBConfig;
 
 enum class FlowMode : uint8_t {
 	//! Extension is loaded but does not observe queries
