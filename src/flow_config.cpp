@@ -49,6 +49,10 @@ void SetMode(ClientContext &context, SetScope scope, Value &parameter) {
 	parameter = Value(FlowModeToString(mode));
 }
 
+void SetTrackBytes(ClientContext &context, SetScope scope, Value &parameter) {
+	ThrowIfNull(parameter, FlowConfig::TRACK_BYTES_OPTION);
+}
+
 void SetSampleMs(ClientContext &context, SetScope scope, Value &parameter) {
 	ThrowIfNull(parameter, FlowConfig::SAMPLE_MS_OPTION);
 	auto sample_ms = parameter.GetValue<int64_t>();
@@ -80,6 +84,9 @@ ExtensionOption GlobalOnlyOption(string description, LogicalType type, set_optio
 void FlowConfig::Register(DBConfig &config) {
 	config.AddExtensionOption(MODE_OPTION, "Query flow observation mode: off, observe or tap", LogicalType::VARCHAR,
 	                          Value(FlowModeToString(DEFAULT_MODE)), SetMode);
+	config.AddExtensionOption(TRACK_BYTES_OPTION,
+	                          "Whether query flow taps also count the bytes flowing along each edge",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_TRACK_BYTES), SetTrackBytes);
 	// The sampler thread and the history store are shared by all connections, so these are database-wide
 	config.AddExtensionOption(SAMPLE_MS_OPTION,
 	                          GlobalOnlyOption("Query flow sampling interval in milliseconds", LogicalType::BIGINT,
@@ -97,6 +104,7 @@ FlowConfig FlowConfig::Get(const ClientContext &context) {
 	}
 	context.TryGetCurrentSetting(SAMPLE_MS_OPTION, result.sample_ms);
 	context.TryGetCurrentSetting(MAX_HISTORY_OPTION, result.max_history);
+	context.TryGetCurrentSetting(TRACK_BYTES_OPTION, result.track_bytes);
 	return result;
 }
 

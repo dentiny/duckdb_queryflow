@@ -122,6 +122,9 @@ void FlowPlan::CaptureEdges(FlowFrame &frame) const {
 		edge.edge_id = edge_id;
 		edge.rows = counters.rows.load(std::memory_order_relaxed);
 		edge.chunks = counters.chunks.load(std::memory_order_relaxed);
+		if (counters.track_bytes) {
+			edge.bytes = counters.bytes.load(std::memory_order_relaxed);
+		}
 		frame.edges.push_back(edge);
 	}
 }

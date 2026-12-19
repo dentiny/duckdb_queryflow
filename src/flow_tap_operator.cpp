@@ -1,5 +1,7 @@
 #include "flow_tap_operator.hpp"
 
+#include "flow_chunk_bytes.hpp"
+
 #include "duckdb/execution/physical_plan_generator.hpp"
 
 namespace duckdb {
@@ -25,8 +27,11 @@ public:
 		Publish();
 	}
 
-	void Add(idx_t rows) {
-		pending_rows += rows;
+	void Add(const DataChunk &chunk) {
+		pending_rows += chunk.size();
+		if (counters->track_bytes) {
+			pending_bytes += FlowChunkBytes(chunk);
+		}
 		if (++pending_chunks >= PhysicalFlowTap::FLUSH_INTERVAL_CHUNKS) {
 			Publish();
 		}
@@ -39,13 +44,18 @@ private:
 		}
 		counters->rows.fetch_add(pending_rows, std::memory_order_relaxed);
 		counters->chunks.fetch_add(pending_chunks, std::memory_order_relaxed);
+		if (pending_bytes != 0) {
+			counters->bytes.fetch_add(pending_bytes, std::memory_order_relaxed);
+		}
 		pending_rows = 0;
 		pending_chunks = 0;
+		pending_bytes = 0;
 	}
 
 	shared_ptr<FlowEdgeCounters> counters;
 	uint64_t pending_rows = 0;
 	uint64_t pending_chunks = 0;
+	uint64_t pending_bytes = 0;
 };
 
 } // namespace
@@ -121,7 +131,7 @@ unique_ptr<OperatorState> PhysicalFlowTap::GetOperatorState(ExecutionContext &co
 OperatorResultType PhysicalFlowTap::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                             GlobalOperatorState &gstate, OperatorState &state) const {
 	chunk.Reference(input);
-	state.Cast<FlowTapState>().Add(input.size());
+	state.Cast<FlowTapState>().Add(input);
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 

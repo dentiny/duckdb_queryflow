@@ -23,6 +23,7 @@ struct FlowConfig {
 	static constexpr const char *MODE_OPTION = "query_flow_mode";
 	static constexpr const char *SAMPLE_MS_OPTION = "query_flow_sample_ms";
 	static constexpr const char *MAX_HISTORY_OPTION = "query_flow_max_history";
+	static constexpr const char *TRACK_BYTES_OPTION = "query_flow_track_bytes";
 
 	static constexpr FlowMode DEFAULT_MODE = FlowMode::OFF;
 	//! Interval between two samples of a running query, in milliseconds
@@ -32,12 +33,16 @@ struct FlowConfig {
 	//! connections of the database, and lost when the database is closed; the oldest query is evicted when full
 	static constexpr int64_t DEFAULT_MAX_HISTORY = 64;
 	static constexpr int64_t MIN_MAX_HISTORY = 1;
+	//! Counting bytes takes a pass over every value going through a tap, so only rows and chunks are counted by default
+	static constexpr bool DEFAULT_TRACK_BYTES = false;
 
 	FlowMode mode = DEFAULT_MODE;
 	//! Sampling interval in milliseconds, see DEFAULT_SAMPLE_MS
 	int64_t sample_ms = DEFAULT_SAMPLE_MS;
 	//! Maximum number of in-memory history entries, see DEFAULT_MAX_HISTORY
 	int64_t max_history = DEFAULT_MAX_HISTORY;
+	//! Whether taps also count the bytes flowing along their edges, see DEFAULT_TRACK_BYTES
+	bool track_bytes = DEFAULT_TRACK_BYTES;
 
 	bool Enabled() const {
 		return mode != FlowMode::OFF;

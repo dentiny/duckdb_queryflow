@@ -80,7 +80,7 @@ bool IsPartitionedGet(const LogicalOperator &op) {
 
 class FlowTapInserter {
 public:
-	explicit FlowTapInserter(FlowPlan &flow_plan_p) : flow_plan(flow_plan_p) {
+	FlowTapInserter(FlowPlan &flow_plan_p, bool track_bytes_p) : flow_plan(flow_plan_p), track_bytes(track_bytes_p) {
 		child_edge_ids.resize(flow_plan.nodes.size());
 		for (idx_t edge_id = 0; edge_id < flow_plan.edges.size(); edge_id++) {
 			auto &edge = flow_plan.edges[edge_id];
@@ -161,7 +161,7 @@ private:
 	void Tap(unique_ptr<LogicalOperator> &child, idx_t child_node_id) {
 		auto edge_id = child_edge_ids[child_node_id];
 		D_ASSERT(edge_id.IsValid());
-		auto counters = make_shared_ptr<FlowEdgeCounters>();
+		auto counters = make_shared_ptr<FlowEdgeCounters>(track_bytes);
 		// Reserved first, so that once the tap is placed its edge is listed without failing
 		flow_plan.tapped_edge_ids.reserve(flow_plan.tapped_edge_ids.size() + 1);
 		LogicalFlowTap::Insert(child, edge_id.GetIndex(), counters);
@@ -170,6 +170,7 @@ private:
 	}
 
 	FlowPlan &flow_plan;
+	bool track_bytes;
 	idx_t next_node_id = 0;
 	//! Edge from each node into its parent, by node id, invalid for the root
 	vector<optional_idx> child_edge_ids;
@@ -179,8 +180,8 @@ private:
 
 } // namespace
 
-void InsertFlowTaps(LogicalOperator &root, FlowPlan &flow_plan) {
-	FlowTapInserter inserter(flow_plan);
+void InsertFlowTaps(LogicalOperator &root, FlowPlan &flow_plan, bool track_bytes) {
+	FlowTapInserter inserter(flow_plan, track_bytes);
 	inserter.Visit(root, true);
 	// An edge is tapped after the edges of the subtree of its producer, so the reverse order lists it before them
 	std::reverse(flow_plan.tapped_edge_ids.begin(), flow_plan.tapped_edge_ids.end());

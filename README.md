@@ -43,17 +43,18 @@ To run the extension code, simply start the shell with `./build/release/duckdb`.
 | `query_flow_mode` | session or global | `off` | `off`, `observe` (lifecycle hooks and live metrics, plan untouched) or `tap` (`observe` plus per-edge plan taps) |
 | `query_flow_sample_ms` | global | `100` | Sampling interval in milliseconds, at least `10` |
 | `query_flow_max_history` | global | `64` | Number of queries kept in the history, at least `1` |
+| `query_flow_track_bytes` | session or global | `false` | Whether taps also count the bytes flowing along each edge |
 
 `query_flow_status()` reports the effective configuration:
 ```
 D SET query_flow_mode = 'observe';
 D SELECT * FROM query_flow_status();
-┌─────────┬─────────┬───────────┬─────────────┐
-│  mode   │ enabled │ sample_ms │ max_history │
-│ varchar │ boolean │   int64   │    int64    │
-├─────────┼─────────┼───────────┼─────────────┤
-│ observe │ true    │       100 │          64 │
-└─────────┴─────────┴───────────┴─────────────┘
+┌─────────┬─────────┬───────────┬─────────────┬─────────────┐
+│  mode   │ enabled │ sample_ms │ max_history │ track_bytes │
+│ varchar │ boolean │   int64   │    int64    │   boolean   │
+├─────────┼─────────┼───────────┼─────────────┼─────────────┤
+│ observe │ true    │       100 │          64 │ false       │
+└─────────┴─────────┴───────────┴─────────────┴─────────────┘
 ```
 
 ### Query history
@@ -142,8 +143,15 @@ counters they are cumulative since the statement began, so the throughput of an 
 frames. Threads publish their counts every few chunks and when their pipeline ends, so the counts of a running
 statement may lag slightly behind, while those of the final frame are exact. The edges are read downstream first, so
 an operator passing rows on, such as a projection, never appears to produce more rows than it consumed.
+
+With `query_flow_track_bytes` enabled when a query begins, its taps also count the `byte_count` of each edge, which is
+`NULL` otherwise. These are the bytes of the non-NULL values: the width of each fixed-size value, the length of each
+string or blob, and for lists, arrays and structs the bytes of their elements or fields. They measure the data rather
+than the memory holding it, which vectors sharing buffers, dictionaries and string heaps make ambiguous. Counting them
+takes a pass over every value going through a tap, which is why it is off by default.
 ```sql
-SELECT f.frame_index, f.edge_id, e.producer_node_id, e.consumer_node_id, f.row_count
+SET query_flow_track_bytes = true;
+SELECT f.frame_index, f.edge_id, e.producer_node_id, e.consumer_node_id, f.row_count, f.byte_count
 FROM query_flow_edge_frames(42) f
 JOIN query_flow_plan_edges(42) e USING (query_id, statement_index, edge_id)
 ORDER BY f.frame_index, f.edge_id;
