@@ -8,62 +8,104 @@
 
 namespace duckdb {
 
-FlowClientState::FlowClientState(shared_ptr<FlowHistoryStore> history_p) : history(std::move(history_p)) {
+namespace {
+
+//! DuckDB resets the progress before QueryEnd, so the final frame keeps the last progress that was observed
+void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record) {
+	auto frame = FlowSnapshotCollector::Capture(context, record.start_ns);
+	frame.statement_index = FlowSampler::CurrentStatementIndex(record);
+	if (!record.frames.empty()) {
+		auto &last = record.frames.back();
+		frame.progress_percentage = last.progress_percentage;
+		frame.progress_rows_processed = last.progress_rows_processed;
+		frame.progress_rows_total = last.progress_rows_total;
+	}
+	record.frames.push_back(std::move(frame));
+}
+
+} // namespace
+
+FlowClientState::FlowClientState(shared_ptr<FlowHistoryStore> history_p, shared_ptr<FlowSampler> sampler_p)
+    : history(std::move(history_p)), sampler(std::move(sampler_p)) {
+}
+
+FlowClientState::~FlowClientState() {
+	// Normally QueryEnd already stopped the observation, unless the context is destroyed during stack unwinding
+	if (observed_context) {
+		sampler->End(*observed_context);
+	}
 }
 
 void FlowClientState::QueryBegin(ClientContext &context) {
-	active_query.reset();
-	auto config = FlowConfig::Get(context);
-	if (!config.Enabled()) {
-		return;
+	if (observed_context) {
+		sampler->End(*observed_context);
+		observed_context = nullptr;
 	}
-	auto record = make_uniq<FlowQueryRecord>();
-	if (context.transaction.HasActiveTransaction()) {
-		record->query_id = context.transaction.GetActiveQuery();
-	}
-	record->connection_id = context.GetConnectionId();
-	record->query = context.GetCurrentQuery();
-	record->mode = config.mode;
-	record->start_ns = FlowMonotonicNanos();
-	active_query = std::move(record);
-}
-
-void FlowClientState::StatementBegin(ClientContext &context) {
-	if (active_query) {
-		active_query->statement_count++;
-	}
-}
-
-void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> error) {
-	if (!active_query) {
-		return;
-	}
-	auto record = std::move(active_query);
-	record->end_ns = FlowMonotonicNanos();
-	if (error && error->HasError()) {
-		record->status =
-		    error->Type() == ExceptionType::INTERRUPT ? FlowQueryStatus::CANCELLED : FlowQueryStatus::FAILED;
-		record->error = error->Message();
-	} else {
-		record->status = FlowQueryStatus::SUCCEEDED;
-	}
-	// QueryEnd also runs while a connection is being destroyed, so it must not throw
+	// Observing a query must never fail it
 	try {
-		auto max_history = NumericCast<idx_t>(FlowConfig::Get(context).max_history);
-		history->Push(std::move(*record), max_history);
+		auto config = FlowConfig::Get(context);
+		if (!config.Enabled()) {
+			return;
+		}
+		auto record = make_uniq<FlowQueryRecord>();
+		if (context.transaction.HasActiveTransaction()) {
+			record->query_id = context.transaction.GetActiveQuery();
+		}
+		record->connection_id = context.GetConnectionId();
+		record->query = context.GetCurrentQuery();
+		record->mode = config.mode;
+		record->start_ns = FlowMonotonicNanos();
+		record->frames.push_back(FlowSnapshotCollector::CaptureBaseline(context));
+		sampler->Begin(context, std::move(record), NumericCast<idx_t>(config.sample_ms));
+		observed_context = &context;
 	} catch (...) { // NOLINT
 	}
 }
 
-FlowExtensionCallback::FlowExtensionCallback(shared_ptr<FlowHistoryStore> history_p) : history(std::move(history_p)) {
+void FlowClientState::StatementBegin(ClientContext &context) {
+	if (observed_context) {
+		sampler->StatementBegin(context);
+	}
+}
+
+void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> error) {
+	if (!observed_context) {
+		return;
+	}
+	observed_context = nullptr;
+	// QueryEnd also runs while a connection is being destroyed, so it must not throw
+	try {
+		auto record = sampler->End(context);
+		if (!record) {
+			return;
+		}
+		record->end_ns = FlowMonotonicNanos();
+		if (error && error->HasError()) {
+			record->status =
+			    error->Type() == ExceptionType::INTERRUPT ? FlowQueryStatus::CANCELLED : FlowQueryStatus::FAILED;
+			record->error = error->Message();
+		} else {
+			record->status = FlowQueryStatus::SUCCEEDED;
+		}
+		AppendFinalFrame(context, *record);
+		auto max_history = NumericCast<idx_t>(FlowConfig::Get(context).max_history);
+		history->Push(shared_ptr<const FlowQueryRecord>(std::move(record)), max_history);
+	} catch (...) { // NOLINT
+	}
+}
+
+FlowExtensionCallback::FlowExtensionCallback(shared_ptr<FlowHistoryStore> history_p, shared_ptr<FlowSampler> sampler_p)
+    : history(std::move(history_p)), sampler(std::move(sampler_p)) {
 }
 
 void FlowExtensionCallback::OnConnectionOpened(ClientContext &context) {
-	Attach(context, history);
+	Attach(context, history, sampler);
 }
 
-void FlowExtensionCallback::Attach(ClientContext &context, shared_ptr<FlowHistoryStore> history) {
-	context.registered_state->GetOrCreate<FlowClientState>(FlowClientState::STATE_KEY, std::move(history));
+void FlowExtensionCallback::Attach(ClientContext &context, shared_ptr<FlowHistoryStore> history,
+                                   shared_ptr<FlowSampler> sampler) {
+	context.registered_state->GetOrCreate<FlowClientState>(FlowClientState::STATE_KEY, std::move(history),
+	                                                       std::move(sampler));
 }
 
 } // namespace duckdb

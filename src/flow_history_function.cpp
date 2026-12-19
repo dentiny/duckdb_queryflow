@@ -1,5 +1,7 @@
 #include "flow_history_function.hpp"
 
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
@@ -15,23 +17,56 @@ struct FlowHistoryFunctionInfo : public TableFunctionInfo {
 };
 
 struct FlowHistoryBindData : public TableFunctionData {
-	explicit FlowHistoryBindData(shared_ptr<FlowHistoryStore> history_p) : history(std::move(history_p)) {
+	FlowHistoryBindData(shared_ptr<FlowHistoryStore> history_p, optional_idx query_id_p)
+	    : history(std::move(history_p)), query_id(query_id_p) {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<FlowHistoryBindData>(history);
+		return make_uniq<FlowHistoryBindData>(history, query_id);
 	}
 	bool Equals(const FunctionData &other) const override {
-		return history == other.Cast<FlowHistoryBindData>().history;
+		auto &other_data = other.Cast<FlowHistoryBindData>();
+		return history == other_data.history && query_id == other_data.query_id;
 	}
 
 	shared_ptr<FlowHistoryStore> history;
+	//! Only report this query, all queries if invalid
+	optional_idx query_id;
 };
 
 struct FlowHistoryState : public GlobalTableFunctionState {
-	vector<FlowQueryRecord> records;
-	idx_t offset = 0;
+	vector<shared_ptr<const FlowQueryRecord>> records;
+	idx_t record_offset = 0;
+	idx_t frame_offset = 0;
 };
+
+//! Binds the optional query_id argument shared by the history functions
+unique_ptr<FunctionData> BindHistoryData(TableFunctionBindInput &input) {
+	auto &info = input.info->Cast<FlowHistoryFunctionInfo>();
+	optional_idx query_id;
+	if (!input.inputs.empty()) {
+		if (input.inputs[0].IsNull()) {
+			throw InvalidInputException("query_id cannot be NULL");
+		}
+		query_id = input.inputs[0].GetValue<idx_t>();
+	}
+	return make_uniq<FlowHistoryBindData>(info.history, query_id);
+}
+
+unique_ptr<GlobalTableFunctionState> FlowHistoryInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<FlowHistoryBindData>();
+	auto state = make_uniq<FlowHistoryState>();
+	for (auto &record : bind_data.history->Snapshot()) {
+		if (!bind_data.query_id.IsValid() || record->query_id == bind_data.query_id.GetIndex()) {
+			state->records.push_back(record);
+		}
+	}
+	return std::move(state);
+}
+
+Value NullableId(idx_t id) {
+	return id == DConstants::INVALID_INDEX ? Value(LogicalType::UBIGINT) : Value::UBIGINT(id);
+}
 
 unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBindInput &input,
                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
@@ -58,26 +93,14 @@ unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBi
 	names.emplace_back("duration_ms");
 	return_types.emplace_back(LogicalType::DOUBLE);
 
-	auto &info = input.info->Cast<FlowHistoryFunctionInfo>();
-	return make_uniq<FlowHistoryBindData>(info.history);
-}
-
-unique_ptr<GlobalTableFunctionState> FlowHistoryInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind_data = input.bind_data->Cast<FlowHistoryBindData>();
-	auto state = make_uniq<FlowHistoryState>();
-	state->records = bind_data.history->Snapshot();
-	return std::move(state);
-}
-
-Value NullableId(idx_t id) {
-	return id == DConstants::INVALID_INDEX ? Value(LogicalType::UBIGINT) : Value::UBIGINT(id);
+	return BindHistoryData(input);
 }
 
 void FlowHistoryFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<FlowHistoryState>();
 	idx_t count = 0;
-	while (state.offset < state.records.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &record = state.records[state.offset];
+	while (state.record_offset < state.records.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &record = *state.records[state.record_offset];
 		output.data[0].Append(NullableId(record.query_id));
 		output.data[1].Append(NullableId(record.connection_id));
 		output.data[2].Append(Value(FlowQueryStatusToString(record.status)));
@@ -86,17 +109,108 @@ void FlowHistoryFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 		output.data[5].Append(record.error.empty() ? Value(LogicalType::VARCHAR) : Value(record.error));
 		output.data[6].Append(Value::UBIGINT(record.statement_count));
 		output.data[7].Append(Value::DOUBLE(static_cast<double>(record.end_ns - record.start_ns) / 1e6));
-		state.offset++;
+		state.record_offset++;
 		count++;
 	}
 }
 
+unique_ptr<FunctionData> FlowFramesBind(ClientContext &context, TableFunctionBindInput &input,
+                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
+	D_ASSERT(names.empty());
+	D_ASSERT(return_types.empty());
+	constexpr idx_t COLUMN_COUNT = 17;
+	names.reserve(COLUMN_COUNT);
+	return_types.reserve(COLUMN_COUNT);
+
+	names.emplace_back("query_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("frame_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("statement_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("elapsed_ms");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("progress_percentage");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("progress_rows_processed");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("progress_rows_total");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("file_read_bytes");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("file_read_calls");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("file_read_seconds");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("file_write_bytes");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("file_write_calls");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("file_write_seconds");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("spilled_bytes");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("allocated_bytes");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("buffer_pool_used_bytes");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("temp_storage_used_bytes");
+	return_types.emplace_back(LogicalType::UBIGINT);
+
+	return BindHistoryData(input);
+}
+
+void FlowFramesFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<FlowHistoryState>();
+	idx_t count = 0;
+	while (state.record_offset < state.records.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &record = *state.records[state.record_offset];
+		if (state.frame_offset >= record.frames.size()) {
+			state.record_offset++;
+			state.frame_offset = 0;
+			continue;
+		}
+		auto &frame = record.frames[state.frame_offset];
+		output.data[0].Append(NullableId(record.query_id));
+		output.data[1].Append(Value::UBIGINT(state.frame_offset));
+		output.data[2].Append(Value::UBIGINT(frame.statement_index));
+		output.data[3].Append(Value::DOUBLE(frame.elapsed_ms));
+		output.data[4].Append(frame.progress_percentage < 0 ? Value(LogicalType::DOUBLE)
+		                                                    : Value::DOUBLE(frame.progress_percentage));
+		output.data[5].Append(Value::UBIGINT(frame.progress_rows_processed));
+		output.data[6].Append(Value::UBIGINT(frame.progress_rows_total));
+		output.data[7].Append(Value::UBIGINT(frame.file_read_bytes));
+		output.data[8].Append(Value::UBIGINT(frame.file_read_calls));
+		output.data[9].Append(Value::DOUBLE(frame.file_read_seconds));
+		output.data[10].Append(Value::UBIGINT(frame.file_write_bytes));
+		output.data[11].Append(Value::UBIGINT(frame.file_write_calls));
+		output.data[12].Append(Value::DOUBLE(frame.file_write_seconds));
+		output.data[13].Append(Value::UBIGINT(frame.spilled_bytes));
+		output.data[14].Append(Value::UBIGINT(frame.allocated_bytes));
+		output.data[15].Append(Value::UBIGINT(frame.buffer_pool_used_bytes));
+		output.data[16].Append(Value::UBIGINT(frame.temp_storage_used_bytes));
+		state.frame_offset++;
+		count++;
+	}
+}
+
+TableFunctionSet CreateFunctionSet(const char *name, table_function_t function, table_function_bind_t bind,
+                                   const shared_ptr<FlowHistoryStore> &history) {
+	TableFunctionSet set(name);
+	TableFunction all_queries({}, function, bind, FlowHistoryInit);
+	TableFunction one_query({LogicalType::UBIGINT}, function, bind, FlowHistoryInit);
+	all_queries.function_info = make_shared_ptr<FlowHistoryFunctionInfo>(history);
+	one_query.function_info = all_queries.function_info;
+	set.AddFunction(std::move(all_queries));
+	set.AddFunction(std::move(one_query));
+	return set;
+}
+
 } // namespace
 
-void RegisterFlowHistoryFunction(ExtensionLoader &loader, shared_ptr<FlowHistoryStore> history) {
-	TableFunction history_function("query_flow_history", {}, FlowHistoryFunction, FlowHistoryBind, FlowHistoryInit);
-	history_function.function_info = make_shared_ptr<FlowHistoryFunctionInfo>(std::move(history));
-	loader.RegisterFunction(history_function);
+void RegisterFlowHistoryFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore> history) {
+	loader.RegisterFunction(CreateFunctionSet("query_flow_history", FlowHistoryFunction, FlowHistoryBind, history));
+	loader.RegisterFunction(CreateFunctionSet("query_flow_frames", FlowFramesFunction, FlowFramesBind, history));
 }
 
 } // namespace duckdb

@@ -67,6 +67,20 @@ SELECT sum(range) FROM range(100000000);
 SELECT query_id, status, query, duration_ms FROM query_flow_history();
 ```
 
+### Frames
+While an observed query runs, a background thread samples it every `query_flow_sample_ms`. Each query gets a baseline
+frame when it begins, the periodic frames, and a final frame when it ends. `query_flow_frames([query_id])` lists the
+frames of the queries in the history. Counters are cumulative since the current statement began, so rates are the
+difference between consecutive frames of the same `statement_index`. `progress_percentage` is only available while
+`enable_progress_bar` is on. A query keeps at most 4096 frames: beyond that every other frame is dropped and the query
+is sampled half as often.
+```sql
+SET enable_progress_bar = true;
+SET enable_progress_bar_print = false;
+SELECT frame_index, elapsed_ms, progress_percentage, file_read_bytes, buffer_pool_used_bytes
+FROM query_flow_frames(42);
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh

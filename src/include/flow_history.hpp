@@ -1,10 +1,12 @@
 #pragma once
 
 #include "flow_config.hpp"
+#include "flow_snapshot.hpp"
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/thread_annotation.hpp"
 
 namespace duckdb {
 
@@ -27,19 +29,22 @@ struct FlowQueryRecord {
 	//! Monotonic begin and end, see FlowMonotonicNanos
 	int64_t start_ns = 0;
 	int64_t end_ns = 0;
+	//! Sampled frames, oldest first: a baseline frame when the query began, the periodic samples, and a final frame
+	//! when it ended
+	vector<FlowFrame> frames;
 };
 
 //! In-memory history of finished queries, shared by all connections of a database and lost when it is closed.
 //! Bounded by query_flow_max_history: the oldest query is evicted first
 class FlowHistoryStore {
 public:
-	void Push(FlowQueryRecord record, idx_t max_history);
-	//! Copy of the retained queries, oldest first
-	vector<FlowQueryRecord> Snapshot() const;
+	void Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history) DUCKDB_EXCLUDES(lock);
+	//! The retained queries, oldest first
+	vector<shared_ptr<const FlowQueryRecord>> Snapshot() const DUCKDB_EXCLUDES(lock);
 
 private:
-	mutable mutex lock;
-	deque<FlowQueryRecord> records;
+	mutable annotated_mutex lock;
+	deque<shared_ptr<const FlowQueryRecord>> records DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb

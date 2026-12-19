@@ -1,0 +1,118 @@
+#include "flow_sampler.hpp"
+
+#include "duckdb/main/client_context.hpp"
+
+#include <chrono>
+
+namespace duckdb {
+
+FlowSampler::~FlowSampler() {
+	{
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		shutdown = true;
+	}
+	wakeup.notify_all();
+	if (sampler_thread && sampler_thread->joinable()) {
+		sampler_thread->join();
+	}
+}
+
+void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, idx_t sample_ms) {
+	D_ASSERT(sample_ms > 0);
+	{
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		ObservedQuery query;
+		query.record = std::move(record);
+		query.sample_ms = sample_ms;
+		queries[context] = std::move(query);
+		if (!sampler_thread) {
+			sampler_thread = make_uniq<thread>([this]() { Run(); });
+		}
+	}
+	wakeup.notify_all();
+}
+
+void FlowSampler::StatementBegin(ClientContext &context) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto entry = queries.find(context);
+	if (entry != queries.end()) {
+		entry->second.record->statement_count++;
+	}
+}
+
+unique_ptr<FlowQueryRecord> FlowSampler::End(ClientContext &context) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto entry = queries.find(context);
+	if (entry == queries.end()) {
+		return nullptr;
+	}
+	auto record = std::move(entry->second.record);
+	queries.erase(entry);
+	return record;
+}
+
+idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
+	return record.statement_count == 0 ? 0 : record.statement_count - 1;
+}
+
+void FlowSampler::Run() {
+	annotated_unique_lock<annotated_mutex> guard(lock);
+	// The condition variable calls the predicates with the lock held, which the analysis cannot see through
+	auto has_work = [&]() DUCKDB_REQUIRES(lock) {
+		return shutdown || !queries.empty();
+	};
+	auto is_shutdown = [&]() DUCKDB_REQUIRES(lock) {
+		return shutdown;
+	};
+	while (!shutdown) {
+		if (queries.empty()) {
+			wakeup.wait(guard, has_work);
+			continue;
+		}
+		wakeup.wait_for(guard, std::chrono::milliseconds(NextIntervalMs()), is_shutdown);
+		if (!shutdown) {
+			SampleAll();
+		}
+	}
+}
+
+void FlowSampler::SampleAll() {
+	for (auto &entry : queries) {
+		auto &query = entry.second;
+		if (++query.ticks % query.stride != 0) {
+			continue;
+		}
+		// An exception escaping the sampler thread would terminate the process, a failed capture only loses a frame
+		try {
+			auto frame = FlowSnapshotCollector::Capture(entry.first.get(), query.record->start_ns);
+			frame.statement_index = CurrentStatementIndex(*query.record);
+			AppendFrame(query, std::move(frame));
+		} catch (...) { // NOLINT
+		}
+	}
+}
+
+idx_t FlowSampler::NextIntervalMs() const {
+	D_ASSERT(!queries.empty());
+	auto interval = queries.begin()->second.sample_ms;
+	for (auto &entry : queries) {
+		interval = MinValue(interval, entry.second.sample_ms);
+	}
+	return interval;
+}
+
+void FlowSampler::AppendFrame(ObservedQuery &query, FlowFrame frame) {
+	auto &frames = query.record->frames;
+	if (frames.size() >= MAX_FRAMES_PER_QUERY) {
+		// Keep the baseline frame and every other frame after it, which halves the sampling rate of the history
+		idx_t kept = 1;
+		for (idx_t i = 2; i < frames.size(); i += 2) {
+			frames[kept++] = std::move(frames[i]);
+		}
+		frames.resize(kept);
+		query.stride *= 2;
+	}
+	frames.push_back(std::move(frame));
+}
+
+} // namespace duckdb
