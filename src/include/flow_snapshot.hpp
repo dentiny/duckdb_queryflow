@@ -1,0 +1,46 @@
+#pragma once
+
+#include "duckdb/common/common.hpp"
+
+namespace duckdb {
+
+class ClientContext;
+
+//! Metrics of a running query at one point in time. Counters are cumulative and never converted into rates here:
+//! consumers derive rates from the difference between consecutive frames, so a dropped frame loses no data
+struct FlowFrame {
+	//! Time since the query began, on the FlowMonotonicNanos time base
+	double elapsed_ms = 0;
+
+	//! Progress as computed by DuckDB's progress bar. Only maintained while enable_progress_bar is on, otherwise the
+	//! percentage stays at -1 and the row counts at 0
+	double progress_percentage = -1;
+	uint64_t progress_rows_processed = 0;
+	uint64_t progress_rows_total = 0;
+
+	//! File system reads and writes issued by the query, cumulative since its current statement began. The seconds
+	//! are the time spent inside read and write calls summed over all threads, so they can exceed the elapsed time
+	uint64_t file_read_bytes = 0;
+	uint64_t file_read_calls = 0;
+	double file_read_seconds = 0;
+	uint64_t file_write_bytes = 0;
+	uint64_t file_write_calls = 0;
+	double file_write_seconds = 0;
+
+	//! Memory of the query, cumulative since its current statement began
+	uint64_t spilled_bytes = 0;
+	uint64_t allocated_bytes = 0;
+
+	//! Database-wide gauges, shared by all queries running concurrently
+	uint64_t buffer_pool_used_bytes = 0;
+	uint64_t temp_storage_used_bytes = 0;
+};
+
+class FlowSnapshotCollector {
+public:
+	//! Captures a frame of the query running on the context. Safe to call from any thread while the query runs, as
+	//! long as the caller keeps the context alive
+	static FlowFrame Capture(ClientContext &context, int64_t query_start_ns);
+};
+
+} // namespace duckdb
