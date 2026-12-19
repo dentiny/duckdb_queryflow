@@ -26,6 +26,7 @@ set(EXTENSION_SOURCES
     src/flow_sampler.cpp
     src/flow_snapshot.cpp
     src/flow_status_function.cpp
+    src/flow_tap_inserter.cpp
     src/flow_tap_operator.cpp
     src/flow_thread_cpu.cpp
     src/flow_thread_tracker.cpp

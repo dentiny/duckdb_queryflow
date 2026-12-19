@@ -50,10 +50,20 @@ private:
 
 } // namespace
 
-LogicalFlowTap::LogicalFlowTap(unique_ptr<LogicalOperator> child, idx_t edge_id_p,
-                               shared_ptr<FlowEdgeCounters> counters_p)
+LogicalFlowTap::LogicalFlowTap(idx_t edge_id_p, shared_ptr<FlowEdgeCounters> counters_p)
     : edge_id(edge_id_p), counters(std::move(counters_p)) {
-	children.push_back(std::move(child));
+}
+
+void LogicalFlowTap::Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters) {
+	auto tap = make_uniq<LogicalFlowTap>(edge_id, std::move(counters));
+	tap->types = child->types;
+	// Some joins and samples are planned from the estimated cardinality of their input
+	tap->estimated_cardinality = child->estimated_cardinality;
+	tap->has_estimated_cardinality = child->has_estimated_cardinality;
+	tap->children.reserve(1);
+	// Nothing below can throw, so the child cannot be lost half way
+	tap->children.push_back(std::move(child));
+	child = std::move(tap);
 }
 
 vector<ColumnBinding> LogicalFlowTap::GetColumnBindings() {
@@ -74,7 +84,8 @@ PhysicalOperator &LogicalFlowTap::CreatePlan(ClientContext &context, PhysicalPla
 }
 
 unique_ptr<LogicalOperator> LogicalFlowTap::Copy(ClientContext &context) const {
-	auto copy = make_uniq<LogicalFlowTap>(children[0]->Copy(context), edge_id, counters);
+	auto copy = make_uniq<LogicalFlowTap>(edge_id, counters);
+	copy->children.push_back(children[0]->Copy(context));
 	copy->types = types;
 	copy->estimated_cardinality = estimated_cardinality;
 	copy->has_estimated_cardinality = has_estimated_cardinality;

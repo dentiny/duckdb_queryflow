@@ -1,0 +1,186 @@
+# name: test/sql/query_flow_tap_modes.test
+# description: Taps are only placed in tap mode, run in the physical plan, and never leak into plans shown or kept
+# group: [sql]
+
+require duckdb_query_flow
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_max_history = 1000;
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 10 AS g FROM range(10000);
+
+# Tapped and untapped child edges in the plans of the query that ended last
+statement ok
+CREATE MACRO previous_query_taps() AS TABLE
+SELECT count(*) FILTER (WHERE tapped) AS tapped, count(*) FILTER (WHERE NOT tapped) AS untapped
+FROM query_flow_plan_edges()
+WHERE kind = 'child' AND query_id = (SELECT max(query_id) FROM query_flow_history());
+
+# Observe mode records the plan without tapping it
+statement ok
+SET query_flow_mode = 'observe';
+
+query I
+SELECT sum(i) FROM t WHERE g = 1;
+----
+4996000
+
+query II
+FROM previous_query_taps();
+----
+0	2
+
+statement ok
+SET query_flow_mode = 'tap';
+
+query I
+SELECT sum(i) FROM t WHERE g = 1;
+----
+4996000
+
+query II
+FROM previous_query_taps();
+----
+2	0
+
+# The taps run in the physical plan of the query, so the profiler lists them
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '__TEST_DIR__/query_flow_tap_profile.json';
+
+query I
+SELECT sum(i) FROM t WHERE g = 1;
+----
+4996000
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT content LIKE '%QUERY_FLOW_TAP%' FROM read_text('__TEST_DIR__/query_flow_tap_profile.json');
+----
+true
+
+# The plan EXPLAIN shows, or profiles, is never tapped
+query II
+EXPLAIN SELECT sum(i) FROM t WHERE g = 1;
+----
+<!REGEX>:.*QUERY_FLOW_TAP.*
+
+query II
+FROM previous_query_taps();
+----
+0	3
+
+query II
+EXPLAIN ANALYZE SELECT sum(i) FROM t WHERE g = 1;
+----
+<!REGEX>:.*QUERY_FLOW_TAP.*
+
+query II
+FROM previous_query_taps();
+----
+0	3
+
+# A prepared plan that is kept is never tapped, since the queries executing it are not the one preparing it. Executing
+# it optimizes nothing, so no plan is recorded
+statement ok
+PREPARE kept AS SELECT sum(range) FROM range(100);
+
+query II
+FROM previous_query_taps();
+----
+0	3
+
+query I
+EXECUTE kept;
+----
+4950
+
+query II
+FROM previous_query_taps();
+----
+0	0
+
+# A prepared statement reading a table is bound and optimized again by every query executing it, which taps it
+statement ok
+PREPARE rebound AS SELECT sum(i) FROM t WHERE g = 1;
+
+query II
+FROM previous_query_taps();
+----
+0	3
+
+query I
+EXECUTE rebound;
+----
+4996000
+
+query II
+FROM previous_query_taps();
+----
+3	0
+
+# Without the optimizer there is no plan to record or tap
+statement ok
+SET enable_optimizer = false;
+
+query I
+SELECT sum(i) FROM t WHERE g = 1;
+----
+4996000
+
+query II
+FROM previous_query_taps();
+----
+0	0
+
+statement ok
+SET enable_optimizer = true;
+
+# A query failing while its taps run fails as it would without them, and is recorded with its tapped plan
+statement error
+SELECT CAST('x' || i AS INTEGER) FROM t;
+----
+Could not convert string
+
+query TI
+SELECT h.status, count(e.edge_id)
+FROM query_flow_history() h
+LEFT JOIN query_flow_plan_edges() e ON e.query_id = h.query_id AND e.tapped
+WHERE h.query_id = (SELECT max(query_id) FROM query_flow_history())
+GROUP BY h.status;
+----
+FAILED	1
+
+query I
+SELECT sum(i) FROM t WHERE g = 1;
+----
+4996000
+
+# Connections tap their queries concurrently, each with its own taps
+statement ok
+SET GLOBAL query_flow_mode = 'tap';
+
+concurrentloop connection 0 8
+
+query I
+SELECT sum(i) AS concurrent_sum FROM t WHERE g = 1;
+----
+4996000
+
+endloop
+
+query II
+SELECT count(DISTINCT h.query_id), count(*)
+FROM query_flow_history() h
+JOIN query_flow_plan_edges() e ON e.query_id = h.query_id AND e.tapped
+WHERE h.query LIKE '%AS concurrent_sum%' AND h.query NOT LIKE '%query_flow_%';
+----
+8	16

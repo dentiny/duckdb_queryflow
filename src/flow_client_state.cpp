@@ -1,5 +1,6 @@
 #include "flow_client_state.hpp"
 
+#include "flow_tap_inserter.hpp"
 #include "time_utils.hpp"
 
 #include "duckdb/common/error_data.hpp"
@@ -68,6 +69,7 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		thread_tracker->Begin();
 		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));
 		observed_context = &context;
+		observed_mode = config.mode;
 	} catch (...) { // NOLINT
 		thread_tracker->End();
 	}
@@ -104,13 +106,17 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	}
 }
 
-void FlowClientState::PlanOptimized(ClientContext &context, const LogicalOperator &plan) {
+void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &plan) {
 	if (!observed_context) {
 		return;
 	}
-	// An exception thrown here would fail the query
+	// An exception thrown here would fail the query. If tapping fails half way, the taps already placed are harmless
 	try {
-		sampler->SetStatementPlan(context, FlowPlan::Extract(plan));
+		auto flow_plan = FlowPlan::Extract(plan);
+		if (observed_mode == FlowMode::TAP) {
+			InsertFlowTaps(plan, *flow_plan);
+		}
+		sampler->SetStatementPlan(context, std::move(flow_plan));
 	} catch (...) { // NOLINT
 	}
 }
