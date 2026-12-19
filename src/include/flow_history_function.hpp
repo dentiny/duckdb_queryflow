@@ -6,7 +6,8 @@ namespace duckdb {
 
 class ExtensionLoader;
 
-//! Registers query_flow_history(), which lists the queries retained in the history, oldest first
-void RegisterFlowHistoryFunction(ExtensionLoader &loader, shared_ptr<FlowHistoryStore> history);
+//! Registers the functions that read the history, oldest query first, each optionally restricted to one query_id:
+//! query_flow_history() lists the queries and query_flow_frames() their sampled frames
+void RegisterFlowHistoryFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore> history);
 
 } // namespace duckdb

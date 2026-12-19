@@ -11,6 +11,9 @@ class ClientContext;
 struct FlowFrame {
 	//! Time since the query began, on the FlowMonotonicNanos time base
 	double elapsed_ms = 0;
+	//! 0-based statement of the query the frame was taken in. The cumulative counters restart at every statement,
+	//! so only frames of the same statement can be differenced
+	idx_t statement_index = 0;
 
 	//! Progress as computed by DuckDB's progress bar. Only maintained while enable_progress_bar is on, otherwise the
 	//! percentage stays at -1 and the row counts at 0
@@ -41,6 +44,9 @@ public:
 	//! Captures a frame of the query running on the context. Safe to call from any thread while the query runs, as
 	//! long as the caller keeps the context alive
 	static FlowFrame Capture(ClientContext &context, int64_t query_start_ns);
+	//! The frame of a query that is just beginning: zero counters and unknown progress, since the live metrics and
+	//! the progress may still hold the values of the previous query, plus the current database-wide gauges
+	static FlowFrame CaptureBaseline(ClientContext &context);
 };
 
 } // namespace duckdb

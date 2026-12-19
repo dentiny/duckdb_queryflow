@@ -6,6 +6,7 @@
 #include "flow_config.hpp"
 #include "flow_history.hpp"
 #include "flow_history_function.hpp"
+#include "flow_sampler.hpp"
 #include "flow_status_function.hpp"
 
 #include "duckdb/main/config.hpp"
@@ -23,14 +24,15 @@ void LoadInternal(ExtensionLoader &loader) {
 	FlowConfig::Register(config);
 
 	auto history = make_shared_ptr<FlowHistoryStore>();
-	ExtensionCallback::Register(config, make_shared_ptr<FlowExtensionCallback>(history));
+	auto sampler = make_shared_ptr<FlowSampler>();
+	ExtensionCallback::Register(config, make_shared_ptr<FlowExtensionCallback>(history, sampler));
 	// Connections opened before the extension was loaded, including the one loading it, get no OnConnectionOpened
 	for (auto &connection : ConnectionManager::Get(db).GetConnectionList()) {
-		FlowExtensionCallback::Attach(*connection, history);
+		FlowExtensionCallback::Attach(*connection, history, sampler);
 	}
 
 	RegisterFlowStatusFunction(loader);
-	RegisterFlowHistoryFunction(loader, std::move(history));
+	RegisterFlowHistoryFunctions(loader, std::move(history));
 }
 
 } // namespace

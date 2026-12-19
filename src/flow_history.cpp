@@ -18,7 +18,7 @@ string FlowQueryStatusToString(FlowQueryStatus status) {
 	throw InternalException("Unknown FlowQueryStatus");
 }
 
-void FlowHistoryStore::Push(FlowQueryRecord record, idx_t max_history) {
+void FlowHistoryStore::Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history) {
 	D_ASSERT(max_history > 0);
 	lock_guard<mutex> guard(lock);
 	records.push_back(std::move(record));
@@ -27,9 +27,9 @@ void FlowHistoryStore::Push(FlowQueryRecord record, idx_t max_history) {
 	}
 }
 
-vector<FlowQueryRecord> FlowHistoryStore::Snapshot() const {
+vector<shared_ptr<const FlowQueryRecord>> FlowHistoryStore::Snapshot() const {
 	lock_guard<mutex> guard(lock);
-	return vector<FlowQueryRecord>(records.begin(), records.end());
+	return vector<shared_ptr<const FlowQueryRecord>>(records.begin(), records.end());
 }
 
 } // namespace duckdb

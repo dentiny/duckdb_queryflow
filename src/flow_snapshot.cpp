@@ -22,6 +22,13 @@ typename METRIC::METRIC_TYPE ReadMetric(const profiler_metrics_t &metrics) {
 	return entry->second.template GetValue<typename METRIC::METRIC_TYPE>();
 }
 
+void CaptureDatabaseGauges(ClientContext &context, FlowFrame &frame) {
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	// Without flushing the per-thread caches the reading is off by at most 2 MiB, but takes a single atomic load
+	frame.buffer_pool_used_bytes = buffer_manager.GetBufferPool().GetUsedMemory(false);
+	frame.temp_storage_used_bytes = buffer_manager.GetUsedSwap();
+}
+
 } // namespace
 
 FlowFrame FlowSnapshotCollector::Capture(ClientContext &context, int64_t query_start_ns) {
@@ -43,10 +50,13 @@ FlowFrame FlowSnapshotCollector::Capture(ClientContext &context, int64_t query_s
 	frame.spilled_bytes = ReadMetric<MetricSystemTotalBytesSpilled>(metrics);
 	frame.allocated_bytes = ReadMetric<MetricSystemTotalMemoryAllocated>(metrics);
 
-	auto &buffer_manager = BufferManager::GetBufferManager(context);
-	// Without flushing the per-thread caches the reading is off by at most 2 MiB, but takes a single atomic load
-	frame.buffer_pool_used_bytes = buffer_manager.GetBufferPool().GetUsedMemory(false);
-	frame.temp_storage_used_bytes = buffer_manager.GetUsedSwap();
+	CaptureDatabaseGauges(context, frame);
+	return frame;
+}
+
+FlowFrame FlowSnapshotCollector::CaptureBaseline(ClientContext &context) {
+	FlowFrame frame;
+	CaptureDatabaseGauges(context, frame);
 	return frame;
 }
 
