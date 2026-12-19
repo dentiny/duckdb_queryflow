@@ -2,11 +2,15 @@
 
 #include "duckdb_query_flow_extension.hpp"
 
+#include "flow_client_state.hpp"
 #include "flow_config.hpp"
+#include "flow_history.hpp"
+#include "flow_history_function.hpp"
 #include "flow_status_function.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
 namespace duckdb {
@@ -14,9 +18,19 @@ namespace duckdb {
 namespace {
 
 void LoadInternal(ExtensionLoader &loader) {
-	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	auto &db = loader.GetDatabaseInstance();
+	auto &config = DBConfig::GetConfig(db);
 	FlowConfig::Register(config);
+
+	auto history = make_shared_ptr<FlowHistoryStore>();
+	ExtensionCallback::Register(config, make_shared_ptr<FlowExtensionCallback>(history));
+	// Connections opened before the extension was loaded, including the one loading it, get no OnConnectionOpened
+	for (auto &connection : ConnectionManager::Get(db).GetConnectionList()) {
+		FlowExtensionCallback::Attach(*connection, history);
+	}
+
 	RegisterFlowStatusFunction(loader);
+	RegisterFlowHistoryFunction(loader, std::move(history));
 }
 
 } // namespace
