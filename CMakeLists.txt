@@ -17,6 +17,7 @@ include_directories(src/include)
 
 set(EXTENSION_SOURCES
     src/duckdb_query_flow_extension.cpp
+    src/flow_chunk_bytes.cpp
     src/flow_client_state.cpp
     src/flow_config.cpp
     src/flow_history.cpp

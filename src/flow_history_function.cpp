@@ -362,7 +362,7 @@ unique_ptr<FunctionData> FlowEdgeFramesBind(ClientContext &context, TableFunctio
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 6;
+	constexpr idx_t COLUMN_COUNT = 7;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -377,6 +377,8 @@ unique_ptr<FunctionData> FlowEdgeFramesBind(ClientContext &context, TableFunctio
 	names.emplace_back("row_count");
 	return_types.emplace_back(LogicalType::UBIGINT);
 	names.emplace_back("chunk_count");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("byte_count");
 	return_types.emplace_back(LogicalType::UBIGINT);
 
 	return BindHistoryData(input);
@@ -395,6 +397,8 @@ void FlowEdgeFramesFunction(ClientContext &context, TableFunctionInput &data_p, 
 		    output.data[3].Append(Value::UBIGINT(edge.edge_id));
 		    output.data[4].Append(Value::UBIGINT(edge.rows));
 		    output.data[5].Append(Value::UBIGINT(edge.chunks));
+		    output.data[6].Append(edge.bytes.IsValid() ? Value::UBIGINT(edge.bytes.GetIndex())
+		                                               : Value(LogicalType::UBIGINT));
 	    });
 }
 

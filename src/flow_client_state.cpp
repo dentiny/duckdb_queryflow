@@ -71,6 +71,7 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));
 		observed_context = &context;
 		observed_mode = config.mode;
+		observed_track_bytes = config.track_bytes;
 	} catch (...) { // NOLINT
 		thread_tracker->End();
 	}
@@ -115,7 +116,7 @@ void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &pla
 	try {
 		auto flow_plan = FlowPlan::Extract(plan);
 		if (observed_mode == FlowMode::TAP) {
-			InsertFlowTaps(plan, *flow_plan);
+			InsertFlowTaps(plan, *flow_plan, observed_track_bytes);
 		}
 		sampler->SetStatementPlan(context, std::move(flow_plan));
 	} catch (...) { // NOLINT

@@ -44,6 +44,8 @@ private:
 	optional_ptr<ClientContext> observed_context;
 	//! Mode the observed query began in, which it keeps even if it changes the setting
 	FlowMode observed_mode = FlowMode::OFF;
+	//! Whether the taps of the observed query count bytes, fixed when it began like observed_mode
+	bool observed_track_bytes = false;
 };
 
 //! Attaches a FlowClientState to every connection opened after the extension is loaded

@@ -1,0 +1,164 @@
+# name: test/sql/query_flow_track_bytes.test
+# description: With query_flow_track_bytes, taps count the bytes of the non-NULL values going through their edges
+# group: [sql]
+
+require duckdb_query_flow
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+# Every kind of value, with NULLs: at the top level, inside lists, and as whole lists and structs
+statement ok
+CREATE TABLE b AS SELECT
+	range AS i,
+	CASE WHEN range % 3 = 0 THEN NULL ELSE range::INTEGER END AS n,
+	CASE WHEN range % 4 = 0 THEN NULL ELSE repeat('ab', range % 20) END AS s,
+	CASE WHEN range % 5 = 0 THEN NULL ELSE [range, NULL, range + 1] END AS l,
+	CASE WHEN range % 6 = 0 THEN NULL ELSE {'x': range % 7, 'y': CASE WHEN range % 2 = 0 THEN 'q' || range END} END AS st,
+	[range::DOUBLE, 1.5]::DOUBLE[2] AS a
+FROM range(5000);
+
+statement ok
+CREATE TABLE k AS SELECT range * 3 AS id, 'key' || range AS label FROM range(1000);
+
+# Rows and bytes of the tapped edges in the final frame of the query that ended last
+statement ok
+CREATE MACRO previous_query_final_edges() AS TABLE
+WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history())
+SELECT e.producer_node_id, e.consumer_node_id, f.row_count, f.byte_count
+FROM query_flow_edge_frames() f
+JOIN query_flow_plan_edges() e
+  ON e.query_id = f.query_id AND e.statement_index = f.statement_index AND e.edge_id = f.edge_id
+WHERE f.query_id = (SELECT query_id FROM previous)
+  AND f.frame_index = (SELECT max(frame_index) FROM query_flow_frames() WHERE query_id = (SELECT query_id FROM previous));
+
+query I
+SELECT track_bytes FROM query_flow_status();
+----
+false
+
+statement error
+SET query_flow_track_bytes = NULL;
+----
+query_flow_track_bytes cannot be NULL
+
+statement ok
+SET query_flow_mode = 'tap';
+
+# Without query_flow_track_bytes, taps count rows but no bytes
+query I
+SELECT count(*) FROM b WHERE s IS NOT NULL;
+----
+3750
+
+query II
+SELECT count(*), count(byte_count) FROM previous_query_final_edges();
+----
+2	0
+
+statement ok
+SET query_flow_track_bytes = true;
+
+query I
+SELECT track_bytes FROM query_flow_status();
+----
+true
+
+# A scan of every column. Its bytes are 40000 for i, 4 * 3333 for the non-NULL n, 75000 for the lengths of s, 8 for each
+# of the 8000 non-NULL list elements, 8 * 4166 for st.x plus 7961 for the lengths of st.y in the non-NULL structs, and
+# 16 for each array
+statement ok
+SELECT * FROM b;
+
+query IIII
+SELECT * FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	5000	313621
+
+# A range, and a filter letting no row through, which carried 0 bytes rather than none counted
+query I
+SELECT * FROM range(10) WHERE range < 0;
+----
+
+query IIII
+SELECT * FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	0	0
+2	1	10	80
+
+# A join of a BIGINT and a VARCHAR and a struct with a BIGINT. The build side scans the 1000 keys, the join produces
+# 8 + 8 bytes per row for the keys, plus the strings and structs of the rows of b that matched
+statement ok
+SELECT b.i, b.s, b.st, k.id FROM b JOIN k ON b.i = k.id;
+
+query IIII
+SELECT * FROM previous_query_final_edges() WHERE producer_node_id <> 2 ORDER BY producer_node_id;
+----
+1	0	1000	35000
+3	1	1000	8000
+
+# A UNION ALL passes on the bytes of both inputs
+query I
+SELECT sum(strlen(s)) FROM (SELECT s FROM b WHERE i % 2 = 0 UNION ALL SELECT label FROM k);
+----
+30890
+
+query IIII
+SELECT * FROM previous_query_final_edges() WHERE producer_node_id IN (2, 3, 5) ORDER BY producer_node_id;
+----
+2	1	3500	30890
+3	2	2500	25000
+5	2	1000	5890
+
+# An ORDER BY passes on the bytes it consumed. DuckDB compresses the sort key i into 2 bytes before sorting and drops it
+# afterwards, so the lists and strings account for 139000 bytes and i for 8 or 2 bytes per row
+statement ok
+SELECT s, l FROM b ORDER BY i;
+
+query IIII
+SELECT * FROM previous_query_final_edges() ORDER BY producer_node_id;
+----
+1	0	5000	139000
+2	1	5000	149000
+3	2	5000	149000
+4	3	5000	179000
+5	4	5000	179000
+
+# A query long enough to be sampled while it runs: its bytes only ever grow, and end at 8 bytes per BIGINT
+query I
+SELECT sum(g) FROM (SELECT range % 7 AS g FROM range(20000000));
+----
+59999997
+
+query IIII
+SELECT * FROM previous_query_final_edges() WHERE producer_node_id IN (2, 3) ORDER BY producer_node_id;
+----
+2	1	20000000	160000000
+3	2	20000000	160000000
+
+query I
+SELECT count(*) FROM (
+	SELECT byte_count < lag(byte_count) OVER (PARTITION BY statement_index, edge_id ORDER BY frame_index) AS decreased
+	FROM query_flow_edge_frames()
+	WHERE query_id = (SELECT max(query_id) FROM query_flow_history())
+)
+WHERE decreased;
+----
+0
+
+# The setting applies to the queries that begin after it changed
+statement ok
+SET query_flow_track_bytes = false;
+
+query I
+SELECT count(*) FROM b WHERE s IS NOT NULL;
+----
+3750
+
+query I
+SELECT count(byte_count) FROM query_flow_edge_frames() WHERE query_id = (SELECT max(query_id) FROM query_flow_history());
+----
+0

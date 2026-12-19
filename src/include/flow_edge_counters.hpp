@@ -9,8 +9,15 @@ namespace duckdb {
 //! them and the sampler reads them, both with relaxed ordering: each counter is independent, and a reader only needs
 //! to eventually see the additions
 struct FlowEdgeCounters {
+	explicit FlowEdgeCounters(bool track_bytes_p) : track_bytes(track_bytes_p) {
+	}
+
+	//! Whether the tap also counts bytes, see FlowChunkBytes
+	const bool track_bytes;
 	atomic<uint64_t> rows {0};
 	atomic<uint64_t> chunks {0};
+	//! Stays 0 unless track_bytes
+	atomic<uint64_t> bytes {0};
 };
 
 } // namespace duckdb

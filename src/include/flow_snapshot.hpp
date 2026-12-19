@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/optional_idx.hpp"
 
 namespace duckdb {
 
@@ -16,12 +17,14 @@ struct FlowThreadFrame {
 	bool running = false;
 };
 
-//! Rows and chunks that went through one tapped edge of a plan
+//! Rows, chunks and bytes that went through one tapped edge of a plan
 struct FlowEdgeFrame {
 	//! Edge of the FlowPlan of the statement the frame was taken in
 	idx_t edge_id = 0;
 	uint64_t rows = 0;
 	uint64_t chunks = 0;
+	//! Invalid unless the tap counted bytes, see FlowChunkBytes
+	optional_idx bytes;
 };
 
 //! Metrics of a running query at one point in time. Counters are cumulative and never converted into rates here:
