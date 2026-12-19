@@ -1,0 +1,177 @@
+# name: test/sql/query_flow_stage.test
+# description: Every frame names the stage the statement was in, from the operators its running threads were executing
+# group: [sql]
+
+require duckdb_query_flow
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+CREATE TABLE big AS SELECT range AS i FROM range(4000000);
+
+# Every frame of the query that ended last, with its stage stripped of the rates
+statement ok
+CREATE MACRO previous_query_stages() AS TABLE
+WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history())
+SELECT
+	frame_index,
+	frame_index = max(frame_index) OVER () AS is_final,
+	split_part(stage, ',', 1) AS stage
+FROM query_flow_frames()
+WHERE query_id = (SELECT query_id FROM previous);
+
+# The first and the final stage, whether the operator stages include the expected one, the operator stages outside the
+# allowed ones, and the most common operator stage
+statement ok
+CREATE MACRO previous_query_operator_stages(expected, allowed) AS TABLE
+SELECT
+	first(stage ORDER BY frame_index) AS first_stage,
+	first(stage ORDER BY frame_index DESC) AS final_stage,
+	count(*) FILTER (WHERE stage = expected) > 0 AS has_expected,
+	count(*) FILTER (WHERE stage LIKE '%#%' AND NOT list_contains(allowed, stage)) AS unexpected,
+	mode(stage) FILTER (WHERE stage LIKE '%#%') AS most_common
+FROM previous_query_stages();
+
+statement ok
+SET query_flow_mode = 'tap';
+
+statement ok
+SET threads = 4;
+
+# PROJECTION #0 <- AGGREGATE #1 <- SEQ_SCAN #2, filtering with an expensive expression: the threads spend their time in
+# the pipeline from the scan into the aggregate
+query I
+SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
+----
+251577
+
+query IIIII
+FROM previous_query_operator_stages('Aggregate #1 [Ingest]', ['Aggregate #1 [Ingest]', 'Aggregate #1 [Emit]']);
+----
+Planning	Finished	true	0	Aggregate #1 [Ingest]
+
+# Only the final frame is taken once the statement finished
+query I
+SELECT count(*) FILTER (WHERE stage = 'Finished' AND NOT is_final) FROM previous_query_stages();
+----
+0
+
+# PROJECTION #0 <- AGGREGATE #1 <- COMPARISON_JOIN #2 <- SEQ_SCAN #3 (probe), SEQ_SCAN #4 (build), both scans filtering
+# with an expensive expression: the build pipeline runs first, then the probe pipeline
+query I
+SELECT count(*) FROM big a JOIN big b ON a.i = b.i WHERE md5(a.i::VARCHAR) < '8' AND md5(b.i::VARCHAR || 'x') < '8';
+----
+999573
+
+query IIII
+SELECT first_stage, final_stage, has_expected, unexpected
+FROM previous_query_operator_stages('Join #2 [Build]', ['Join #2 [Build]', 'Join #2 [Probe]', 'Aggregate #1 [Emit]']);
+----
+Planning	Finished	true	0
+
+query I
+SELECT has_expected
+FROM previous_query_operator_stages('Join #2 [Probe]', ['Join #2 [Build]', 'Join #2 [Probe]', 'Aggregate #1 [Emit]']);
+----
+true
+
+# The build stage ends before the probe stage begins
+query I
+SELECT max(frame_index) FILTER (WHERE stage = 'Join #2 [Build]') < max(frame_index) FILTER (WHERE stage = 'Join #2 [Probe]')
+FROM previous_query_stages();
+----
+true
+
+# PROJECTION #0 <- TOP_N #1 <- PROJECTION #2 <- SEQ_SCAN #3, computing the expensive sort key in the projection
+query I
+SELECT i FROM big ORDER BY md5(i::VARCHAR) LIMIT 1;
+----
+2420500
+
+query IIIII
+FROM previous_query_operator_stages('Top N #1 [Ingest]', ['Top N #1 [Ingest]', 'Top N #1 [Emit]']);
+----
+Planning	Finished	true	0	Top N #1 [Ingest]
+
+# PROJECTION #0 <- AGGREGATE #1 <- UNION #2 <- [PROJECTION #3 <- SEQ_SCAN #4], [PROJECTION #5 <- SEQ_SCAN #6]: both
+# inputs of the union run in a pipeline sinking into the aggregate
+query I
+SELECT count(*) FROM (SELECT md5(i::VARCHAR) < '1' AS x FROM big UNION ALL SELECT md5(i::VARCHAR) < '2' FROM big) WHERE x;
+----
+753151
+
+query IIIII
+FROM previous_query_operator_stages('Aggregate #1 [Ingest]', ['Aggregate #1 [Ingest]', 'Aggregate #1 [Emit]']);
+----
+Planning	Finished	true	0	Aggregate #1 [Ingest]
+
+# PROJECTION #0 <- AGGREGATE #1 <- PROJECTION #2 <- WINDOW #3 <- SEQ_SCAN #4: the scan sinks into the window, whose
+# result then sinks into the aggregate
+query I
+SELECT max(r) FROM (SELECT row_number() OVER (ORDER BY md5(i::VARCHAR)) AS r FROM big);
+----
+4000000
+
+query IIII
+SELECT first_stage, final_stage, has_expected, unexpected
+FROM previous_query_operator_stages('Window #3 [Ingest]', ['Window #3 [Ingest]', 'Aggregate #1 [Ingest]', 'Aggregate #1 [Emit]']);
+----
+Planning	Finished	true	0
+
+# CREATE_TABLE #0 <- PROJECTION #1 <- SEQ_SCAN #2: the statement sinks the result into the new table
+statement ok
+CREATE TABLE hashes AS SELECT md5(i::VARCHAR) AS h FROM big;
+
+query IIIII
+FROM previous_query_operator_stages('Create Table #0 [Ingest]', ['Create Table #0 [Ingest]']);
+----
+Planning	Finished	true	0	Create Table #0 [Ingest]
+
+query I
+SELECT count(*) FROM hashes;
+----
+4000000
+
+# A single thread: the bottleneck of the query is the only label
+statement ok
+SET threads = 1;
+
+query I
+SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
+----
+251577
+
+query IIIII
+FROM previous_query_operator_stages('Aggregate #1 [Ingest]', ['Aggregate #1 [Ingest]', 'Aggregate #1 [Emit]']);
+----
+Planning	Finished	true	0	Aggregate #1 [Ingest]
+
+# Observe mode places no taps, so no thread is attributed to an operator: a running statement is only known to execute
+statement ok
+SET threads = 4;
+
+statement ok
+SET query_flow_mode = 'observe';
+
+query I
+SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
+----
+251577
+
+query IIII
+SELECT first_stage, final_stage, has_expected, unexpected
+FROM previous_query_operator_stages('Executing', []);
+----
+Planning	Finished	true	0
+
+query I
+SELECT count(*) FROM previous_query_stages() WHERE stage NOT IN ('Planning', 'Executing', 'Idle', 'Finished');
+----
+0
+
+# query_flow_active() reports the stage of the latest frame of every running query
+query I
+SELECT stage IN ('Planning', 'Executing', 'Idle') FROM query_flow_active() WHERE connection_id = current_connection_id();
+----
+true

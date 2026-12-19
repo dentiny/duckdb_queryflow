@@ -86,12 +86,13 @@ FROM query_flow_frames(42);
 The history only holds queries once they ended. `query_flow_active()` lists the observed queries running on any
 connection right now, including the one calling it, so another connection can follow a long query while it runs. Each
 row has the `query_id`, `connection_id`, `mode`, `query`, current `statement_index`, the `elapsed_ms` so far, and the
-metrics of its latest frame, taken `elapsed_ms - frame_elapsed_ms` ago: `progress_percentage`, `cpu_time_ns`,
+metrics of its latest frame, taken `elapsed_ms - frame_elapsed_ms` ago: its `stage` (see [Stages](#stages)),
+`progress_percentage`, `cpu_time_ns`,
 `running_thread_count`, `file_read_bytes`, `spilled_bytes` and `buffer_pool_used_bytes`. The rates `cpu_cores`,
 `file_read_bytes_per_second` and `spilled_bytes_per_second` are the growth between the two latest frames, `NULL` until
 the current statement has two frames.
 ```sql
-SELECT connection_id, query, elapsed_ms, progress_percentage, cpu_cores, file_read_bytes_per_second
+SELECT connection_id, query, elapsed_ms, stage, progress_percentage, cpu_cores, file_read_bytes_per_second
 FROM query_flow_active()
 WHERE connection_id <> current_connection_id();
 ```
@@ -187,6 +188,25 @@ FROM frame_threads t
 JOIN query_flow_plan_edges(42) e ON e.statement_index = t.statement_index AND e.edge_id = t.thread.active_edge_id
 JOIN query_flow_plan(42) p ON p.statement_index = e.statement_index AND p.node_id = e.consumer_node_id
 ORDER BY t.frame_index, t.thread.os_thread_id;
+```
+
+### Stages
+Every frame names the `stage` the statement was in, also reported by `query_flow_active()`:
+- `Planning` until the plan of the statement is recorded, and `Finished` in the final frame.
+- In tap mode, the pipeline most of the running threads were executing, from their active edges, as
+  `<operator> #<node_id> [<phase>]`. A pipeline is named after the operator it feeds: `Join #2 [Build]` while it
+  builds the hash table of join 2, `Aggregate #1 [Ingest]` while it feeds aggregate 1 (likewise for sorts, windows,
+  materialized CTEs and the operators writing to a table), and `Join #2 [Probe]` if it probes a join on the way. A
+  pipeline producing the query result is named after what it reads: `Join #2 [Probe]`, `Aggregate #1 [Emit]` for the
+  output of a blocking operator, or `SEQ_SCAN #3 [Scan]`. Ties go to the pipeline of the thread that joined the query
+  first.
+- `Executing` if threads were running but none of them had an active edge, which is always the case in observe mode,
+  and `Idle` if none were running.
+
+Once the statement has a previous frame, the stage ends with the rate it read files (`, I/O Read 12.5 MB/s`) and
+spilled (`, Spilling 3.0 MB/s`) at since then, if it did.
+```sql
+SELECT frame_index, elapsed_ms, stage FROM query_flow_frames(42);
 ```
 
 ## Running the tests

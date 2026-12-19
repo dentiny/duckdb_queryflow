@@ -1,5 +1,6 @@
 #include "flow_client_state.hpp"
 
+#include "flow_stage.hpp"
 #include "flow_tap_inserter.hpp"
 #include "time_utils.hpp"
 
@@ -17,6 +18,7 @@ void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record, const Flo
 	frame.statement_index = FlowSampler::CurrentStatementIndex(record);
 	thread_tracker.Capture(frame);
 	FlowSampler::CaptureEdges(record, frame);
+	frame.stage = FlowStage::FINISHED;
 	if (!record.frames.empty()) {
 		auto &last = record.frames.back();
 		frame.progress_percentage = last.progress_percentage;
@@ -65,7 +67,9 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		record->query = context.GetCurrentQuery();
 		record->mode = config.mode;
 		record->start_ns = FlowMonotonicNanos();
-		record->frames.push_back(FlowSnapshotCollector::CaptureBaseline(context));
+		auto baseline = FlowSnapshotCollector::CaptureBaseline(context);
+		baseline.stage = FlowStage::PLANNING;
+		record->frames.push_back(std::move(baseline));
 		// Begins before the sampler can capture the query, so no frame shows the threads of the previous query
 		thread_tracker->Begin();
 		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));

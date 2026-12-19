@@ -40,6 +40,8 @@ struct FlowFrame {
 	//! 0-based statement of the query the frame was taken in. The cumulative counters restart at every statement,
 	//! so only frames of the same statement can be differenced
 	idx_t statement_index = 0;
+	//! What the statement was doing, see FlowStage
+	string stage;
 
 	//! Progress as computed by DuckDB's progress bar. Only maintained while enable_progress_bar is on, otherwise the
 	//! percentage stays at -1 and the row counts at 0

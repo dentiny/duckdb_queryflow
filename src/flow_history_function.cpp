@@ -148,7 +148,7 @@ unique_ptr<FunctionData> FlowFramesBind(ClientContext &context, TableFunctionBin
                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 20;
+	constexpr idx_t COLUMN_COUNT = 21;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -158,6 +158,8 @@ unique_ptr<FunctionData> FlowFramesBind(ClientContext &context, TableFunctionBin
 	return_types.emplace_back(LogicalType::UBIGINT);
 	names.emplace_back("statement_index");
 	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("stage");
+	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("elapsed_ms");
 	return_types.emplace_back(LogicalType::DOUBLE);
 	names.emplace_back("progress_percentage");
@@ -210,24 +212,25 @@ void FlowFramesFunction(ClientContext &context, TableFunctionInput &data_p, Data
 		output.data[0].Append(NullableId(record.query_id));
 		output.data[1].Append(Value::UBIGINT(state.item_offset));
 		output.data[2].Append(Value::UBIGINT(frame.statement_index));
-		output.data[3].Append(Value::DOUBLE(frame.elapsed_ms));
-		output.data[4].Append(frame.progress_percentage < 0 ? Value(LogicalType::DOUBLE)
+		output.data[3].Append(Value(frame.stage));
+		output.data[4].Append(Value::DOUBLE(frame.elapsed_ms));
+		output.data[5].Append(frame.progress_percentage < 0 ? Value(LogicalType::DOUBLE)
 		                                                    : Value::DOUBLE(frame.progress_percentage));
-		output.data[5].Append(Value::UBIGINT(frame.progress_rows_processed));
-		output.data[6].Append(Value::UBIGINT(frame.progress_rows_total));
-		output.data[7].Append(Value::UBIGINT(frame.file_read_bytes));
-		output.data[8].Append(Value::UBIGINT(frame.file_read_calls));
-		output.data[9].Append(Value::DOUBLE(frame.file_read_seconds));
-		output.data[10].Append(Value::UBIGINT(frame.file_write_bytes));
-		output.data[11].Append(Value::UBIGINT(frame.file_write_calls));
-		output.data[12].Append(Value::DOUBLE(frame.file_write_seconds));
-		output.data[13].Append(Value::UBIGINT(frame.spilled_bytes));
-		output.data[14].Append(Value::UBIGINT(frame.allocated_bytes));
-		output.data[15].Append(Value::UBIGINT(frame.buffer_pool_used_bytes));
-		output.data[16].Append(Value::UBIGINT(frame.temp_storage_used_bytes));
-		output.data[17].Append(Value::UBIGINT(frame.cpu_time_ns));
-		output.data[18].Append(Value::UBIGINT(frame.running_thread_count));
-		output.data[19].Append(ThreadFramesValue(frame.threads));
+		output.data[6].Append(Value::UBIGINT(frame.progress_rows_processed));
+		output.data[7].Append(Value::UBIGINT(frame.progress_rows_total));
+		output.data[8].Append(Value::UBIGINT(frame.file_read_bytes));
+		output.data[9].Append(Value::UBIGINT(frame.file_read_calls));
+		output.data[10].Append(Value::DOUBLE(frame.file_read_seconds));
+		output.data[11].Append(Value::UBIGINT(frame.file_write_bytes));
+		output.data[12].Append(Value::UBIGINT(frame.file_write_calls));
+		output.data[13].Append(Value::DOUBLE(frame.file_write_seconds));
+		output.data[14].Append(Value::UBIGINT(frame.spilled_bytes));
+		output.data[15].Append(Value::UBIGINT(frame.allocated_bytes));
+		output.data[16].Append(Value::UBIGINT(frame.buffer_pool_used_bytes));
+		output.data[17].Append(Value::UBIGINT(frame.temp_storage_used_bytes));
+		output.data[18].Append(Value::UBIGINT(frame.cpu_time_ns));
+		output.data[19].Append(Value::UBIGINT(frame.running_thread_count));
+		output.data[20].Append(ThreadFramesValue(frame.threads));
 		state.item_offset++;
 		count++;
 	}
