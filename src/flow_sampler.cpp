@@ -43,6 +43,22 @@ void FlowSampler::StatementBegin(ClientContext &context) {
 	}
 }
 
+void FlowSampler::SetStatementPlan(ClientContext &context, unique_ptr<FlowPlan> plan) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto entry = queries.find(context);
+	if (entry == queries.end()) {
+		return;
+	}
+	auto &record = *entry->second.record;
+	plan->statement_index = CurrentStatementIndex(record);
+	// A statement is optimized again when it is rebound, and the last plan is the one that runs
+	if (!record.plans.empty() && record.plans.back()->statement_index == plan->statement_index) {
+		record.plans.back() = std::move(plan);
+	} else {
+		record.plans.push_back(std::move(plan));
+	}
+}
+
 unique_ptr<FlowQueryRecord> FlowSampler::End(ClientContext &context) {
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	auto entry = queries.find(context);

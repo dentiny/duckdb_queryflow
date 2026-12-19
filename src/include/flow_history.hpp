@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flow_config.hpp"
+#include "flow_plan.hpp"
 #include "flow_snapshot.hpp"
 
 #include "duckdb/common/common.hpp"
@@ -32,6 +33,8 @@ struct FlowQueryRecord {
 	//! Sampled frames, oldest first: a baseline frame when the query began, the periodic samples, and a final frame
 	//! when it ended
 	vector<FlowFrame> frames;
+	//! Optimized plan of every statement that was optimized, in statement order
+	vector<shared_ptr<const FlowPlan>> plans;
 };
 
 //! In-memory history of finished queries, shared by all connections of a database and lost when it is closed.

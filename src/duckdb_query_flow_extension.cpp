@@ -6,6 +6,7 @@
 #include "flow_config.hpp"
 #include "flow_history.hpp"
 #include "flow_history_function.hpp"
+#include "flow_optimizer.hpp"
 #include "flow_sampler.hpp"
 #include "flow_status_function.hpp"
 
@@ -30,6 +31,7 @@ void LoadInternal(ExtensionLoader &loader) {
 	for (auto &connection : ConnectionManager::Get(db).GetConnectionList()) {
 		FlowExtensionCallback::Attach(*connection, history, sampler);
 	}
+	RegisterFlowOptimizer(config);
 
 	RegisterFlowStatusFunction(loader);
 	RegisterFlowHistoryFunctions(loader, std::move(history));

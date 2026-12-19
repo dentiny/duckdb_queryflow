@@ -104,6 +104,17 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	}
 }
 
+void FlowClientState::PlanOptimized(ClientContext &context, const LogicalOperator &plan) {
+	if (!observed_context) {
+		return;
+	}
+	// An exception thrown here would fail the query
+	try {
+		sampler->SetStatementPlan(context, FlowPlan::Extract(plan));
+	} catch (...) { // NOLINT
+	}
+}
+
 // An exception thrown here would fail the task, and with it the query
 void FlowClientState::OnTaskStart(ClientContext &context) {
 	try {
