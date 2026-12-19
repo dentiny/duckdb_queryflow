@@ -7,6 +7,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/thread_annotation.hpp"
 
 namespace duckdb {
 
@@ -25,10 +26,10 @@ public:
 	FlowSampler() = default;
 	~FlowSampler();
 
-	void Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, idx_t sample_ms);
-	void StatementBegin(ClientContext &context);
+	void Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, idx_t sample_ms) DUCKDB_EXCLUDES(lock);
+	void StatementBegin(ClientContext &context) DUCKDB_EXCLUDES(lock);
 	//! Stops observing the query of the context and returns its record, or null if it is not observed
-	unique_ptr<FlowQueryRecord> End(ClientContext &context);
+	unique_ptr<FlowQueryRecord> End(ClientContext &context) DUCKDB_EXCLUDES(lock);
 
 	static idx_t CurrentStatementIndex(const FlowQueryRecord &record);
 
@@ -43,21 +44,23 @@ private:
 
 	//! Body of the sampler thread: sleeps until a query is observed, then calls SampleAll every NextIntervalMs until
 	//! shutdown. Holds the lock except while waiting
-	void Run();
-	//! Captures one frame of every observed query that is due on this tick. Called with the lock held
-	void SampleAll();
+	void Run() DUCKDB_EXCLUDES(lock);
+	//! Captures one frame of every observed query that is due on this tick
+	void SampleAll() DUCKDB_REQUIRES(lock);
 	//! The smallest sample_ms of the observed queries, so each of them is sampled at least as often as it asked for.
-	//! Called with the lock held and at least one query observed
-	idx_t NextIntervalMs() const;
+	//! Requires at least one query observed
+	idx_t NextIntervalMs() const DUCKDB_REQUIRES(lock);
 	//! Appends a frame to the query, first thinning out its frames and doubling its stride if MAX_FRAMES_PER_QUERY is
 	//! reached
 	static void AppendFrame(ObservedQuery &query, FlowFrame frame);
 
-	mutex lock;
+	annotated_mutex lock;
+	//! Signalled when a query is observed or on shutdown
 	condition_variable wakeup;
-	bool shutdown = false;
-	reference_map_t<ClientContext, ObservedQuery> queries;
-	unique_ptr<thread> sampler_thread;
+	bool shutdown DUCKDB_GUARDED_BY(lock) = false;
+	reference_map_t<ClientContext, ObservedQuery> queries DUCKDB_GUARDED_BY(lock);
+	//! Started by the first Begin, joined by the destructor
+	unique_ptr<thread> sampler_thread DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb

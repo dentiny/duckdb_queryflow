@@ -8,7 +8,7 @@ namespace duckdb {
 
 FlowSampler::~FlowSampler() {
 	{
-		lock_guard<mutex> guard(lock);
+		annotated_lock_guard<annotated_mutex> guard(lock);
 		shutdown = true;
 	}
 	wakeup.notify_all();
@@ -20,7 +20,7 @@ FlowSampler::~FlowSampler() {
 void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, idx_t sample_ms) {
 	D_ASSERT(sample_ms > 0);
 	{
-		lock_guard<mutex> guard(lock);
+		annotated_lock_guard<annotated_mutex> guard(lock);
 		ObservedQuery query;
 		query.record = std::move(record);
 		query.sample_ms = sample_ms;
@@ -33,7 +33,7 @@ void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> reco
 }
 
 void FlowSampler::StatementBegin(ClientContext &context) {
-	lock_guard<mutex> guard(lock);
+	annotated_lock_guard<annotated_mutex> guard(lock);
 	auto entry = queries.find(context);
 	if (entry != queries.end()) {
 		entry->second.record->statement_count++;
@@ -41,7 +41,7 @@ void FlowSampler::StatementBegin(ClientContext &context) {
 }
 
 unique_ptr<FlowQueryRecord> FlowSampler::End(ClientContext &context) {
-	lock_guard<mutex> guard(lock);
+	annotated_lock_guard<annotated_mutex> guard(lock);
 	auto entry = queries.find(context);
 	if (entry == queries.end()) {
 		return nullptr;
@@ -56,13 +56,20 @@ idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
 }
 
 void FlowSampler::Run() {
-	unique_lock<mutex> guard(lock);
+	annotated_unique_lock<annotated_mutex> guard(lock);
+	// The condition variable calls the predicates with the lock held, which the analysis cannot see through
+	auto has_work = [&]() DUCKDB_REQUIRES(lock) {
+		return shutdown || !queries.empty();
+	};
+	auto is_shutdown = [&]() DUCKDB_REQUIRES(lock) {
+		return shutdown;
+	};
 	while (!shutdown) {
 		if (queries.empty()) {
-			wakeup.wait(guard, [&]() { return shutdown || !queries.empty(); });
+			wakeup.wait(guard, has_work);
 			continue;
 		}
-		wakeup.wait_for(guard, std::chrono::milliseconds(NextIntervalMs()), [&]() { return shutdown; });
+		wakeup.wait_for(guard, std::chrono::milliseconds(NextIntervalMs()), is_shutdown);
 		if (!shutdown) {
 			SampleAll();
 		}

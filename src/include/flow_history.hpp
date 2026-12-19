@@ -6,6 +6,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/thread_annotation.hpp"
 
 namespace duckdb {
 
@@ -37,13 +38,13 @@ struct FlowQueryRecord {
 //! Bounded by query_flow_max_history: the oldest query is evicted first
 class FlowHistoryStore {
 public:
-	void Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history);
+	void Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history) DUCKDB_EXCLUDES(lock);
 	//! The retained queries, oldest first
-	vector<shared_ptr<const FlowQueryRecord>> Snapshot() const;
+	vector<shared_ptr<const FlowQueryRecord>> Snapshot() const DUCKDB_EXCLUDES(lock);
 
 private:
-	mutable mutex lock;
-	deque<shared_ptr<const FlowQueryRecord>> records;
+	mutable annotated_mutex lock;
+	deque<shared_ptr<const FlowQueryRecord>> records DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb
