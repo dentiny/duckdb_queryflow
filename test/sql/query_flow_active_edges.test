@@ -1,0 +1,124 @@
+# name: test/sql/query_flow_active_edges.test
+# description: Frames attribute every running thread to the tapped edge it last passed a chunk along
+# group: [sql]
+
+require duckdb_query_flow
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+CREATE TABLE big AS SELECT range AS i FROM range(4000000);
+
+# Every thread of every frame of the query that ended last, with the edge it was attributed to and its producer
+statement ok
+CREATE MACRO previous_query_thread_edges() AS TABLE
+WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history()),
+frame_threads AS (
+	SELECT frame_index, statement_index, unnest(threads) AS thread
+	FROM query_flow_frames()
+	WHERE query_id = (SELECT query_id FROM previous)
+)
+SELECT
+	t.frame_index,
+	t.frame_index = (SELECT max(frame_index) FROM query_flow_frames() WHERE query_id = (SELECT query_id FROM previous)) AS is_final,
+	t.thread.running AS running,
+	t.thread.active_edge_id AS active_edge_id,
+	e.tapped,
+	p.operator_type AS producer_type
+FROM frame_threads t
+LEFT JOIN query_flow_plan_edges() e
+  ON e.query_id = (SELECT query_id FROM previous) AND e.statement_index = t.statement_index
+ AND e.edge_id = t.thread.active_edge_id
+LEFT JOIN query_flow_plan() p
+  ON p.query_id = e.query_id AND p.statement_index = e.statement_index AND p.node_id = e.producer_node_id;
+
+# Whether some thread was attributed to an edge, and the attributions that are wrong: to an edge that is not tapped, of
+# a thread that is not running, or in the final frame, taken once every thread is done with the query
+statement ok
+CREATE MACRO previous_query_attribution() AS TABLE
+SELECT
+	count(active_edge_id) > 0 AS attributed,
+	count(active_edge_id) FILTER (WHERE tapped IS NOT TRUE OR NOT running OR is_final) AS violations
+FROM previous_query_thread_edges();
+
+statement ok
+SET query_flow_mode = 'tap';
+
+# A parallel scan filtering with an expensive expression: its threads spend their time between the scan and the
+# aggregate, so they are mostly attributed to the edge out of the scan, and often several of them in the same frame
+statement ok
+SET threads = 4;
+
+query I
+SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
+----
+251577
+
+query II
+FROM previous_query_attribution();
+----
+true	0
+
+query I
+SELECT arg_max(producer_type, n) FROM (
+	SELECT producer_type, count(*) AS n FROM previous_query_thread_edges() WHERE active_edge_id IS NOT NULL GROUP BY ALL
+);
+----
+GET
+
+query I
+SELECT max(n) > 1 FROM (
+	SELECT frame_index, count(active_edge_id) AS n FROM previous_query_thread_edges() GROUP BY ALL
+);
+----
+true
+
+# A hash join, whose build and probe pipelines run one after the other
+query I
+SELECT count(*) FROM big JOIN (SELECT i FROM big WHERE i % 2 = 0) USING (i) WHERE md5(big.i::VARCHAR) < '1';
+----
+126200
+
+query II
+FROM previous_query_attribution();
+----
+true	0
+
+# A single thread, the bottleneck of the query, is attributed to the same edge
+statement ok
+SET threads = 1;
+
+query I
+SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
+----
+251577
+
+query II
+FROM previous_query_attribution();
+----
+true	0
+
+query I
+SELECT arg_max(producer_type, n) FROM (
+	SELECT producer_type, count(*) AS n FROM previous_query_thread_edges() WHERE active_edge_id IS NOT NULL GROUP BY ALL
+);
+----
+GET
+
+# Observe mode places no taps, so no thread is ever attributed to an edge
+statement ok
+SET threads = 4;
+
+statement ok
+SET query_flow_mode = 'observe';
+
+query I
+SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
+----
+251577
+
+query I
+SELECT count(active_edge_id) FROM previous_query_thread_edges();
+----
+0

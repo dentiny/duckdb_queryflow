@@ -7,6 +7,8 @@
 
 namespace duckdb {
 
+class FlowThreadTracker;
+
 //! Logical pass-through operator placed on a plan edge, between the producer (its only child) and the consumer (its
 //! parent), to count the rows flowing along the edge. It exposes exactly the columns of its child, so the rest of the
 //! plan is unaffected by its presence
@@ -14,15 +16,18 @@ class LogicalFlowTap : public LogicalExtensionOperator {
 public:
 	static constexpr const char *OPERATOR_NAME = "QUERY_FLOW_TAP";
 
-	LogicalFlowTap(idx_t edge_id, shared_ptr<FlowEdgeCounters> counters);
+	LogicalFlowTap(idx_t edge_id, shared_ptr<FlowEdgeCounters> counters, shared_ptr<FlowThreadTracker> thread_tracker);
 
 	//! Places a tap between child and its parent by replacing child with a tap over it. If it throws, child is left
 	//! untouched
-	static void Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters);
+	static void Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, shared_ptr<FlowEdgeCounters> counters,
+	                   shared_ptr<FlowThreadTracker> thread_tracker);
 
 	//! Edge of the FlowPlan the tap counts
 	idx_t edge_id;
 	shared_ptr<FlowEdgeCounters> counters;
+	//! Tracker of the threads of the query, told which edge each thread last passed a chunk along
+	shared_ptr<FlowThreadTracker> thread_tracker;
 
 public:
 	vector<ColumnBinding> GetColumnBindings() override;
@@ -55,10 +60,12 @@ public:
 	static constexpr idx_t FLUSH_INTERVAL_CHUNKS = 8;
 
 	PhysicalFlowTap(PhysicalPlan &physical_plan, PhysicalOperator &child, idx_t edge_id,
-	                shared_ptr<FlowEdgeCounters> counters, idx_t estimated_cardinality);
+	                shared_ptr<FlowEdgeCounters> counters, shared_ptr<FlowThreadTracker> thread_tracker,
+	                idx_t estimated_cardinality);
 
 	idx_t edge_id;
 	shared_ptr<FlowEdgeCounters> counters;
+	shared_ptr<FlowThreadTracker> thread_tracker;
 
 public:
 	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override;

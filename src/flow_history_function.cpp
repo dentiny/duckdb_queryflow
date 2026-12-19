@@ -77,6 +77,7 @@ LogicalType ThreadFrameType() {
 	children.emplace_back("os_thread_id", LogicalType::UBIGINT);
 	children.emplace_back("cpu_time_ns", LogicalType::UBIGINT);
 	children.emplace_back("running", LogicalType::BOOLEAN);
+	children.emplace_back("active_edge_id", LogicalType::UBIGINT);
 	return LogicalType::STRUCT(std::move(children));
 }
 
@@ -89,6 +90,9 @@ Value ThreadFramesValue(const vector<FlowThreadFrame> &threads) {
 		                                                               : Value::UBIGINT(thread.os_thread_id));
 		children.emplace_back("cpu_time_ns", Value::UBIGINT(thread.cpu_time_ns));
 		children.emplace_back("running", Value::BOOLEAN(thread.running));
+		children.emplace_back("active_edge_id", thread.active_edge_id.IsValid()
+		                                            ? Value::UBIGINT(thread.active_edge_id.GetIndex())
+		                                            : Value(LogicalType::UBIGINT));
 		values.push_back(Value::STRUCT(std::move(children)));
 	}
 	return Value::LIST(ThreadFrameType(), std::move(values));
