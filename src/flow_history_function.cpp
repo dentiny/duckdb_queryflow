@@ -34,10 +34,14 @@ struct FlowHistoryBindData : public TableFunctionData {
 	optional_idx query_id;
 };
 
+//! Scan position over the retained queries, resumed by every call of the table function
 struct FlowHistoryState : public GlobalTableFunctionState {
 	vector<shared_ptr<const FlowQueryRecord>> records;
 	idx_t record_offset = 0;
-	idx_t frame_offset = 0;
+	//! Plan of the current record, for the functions listing plan nodes or edges
+	idx_t plan_offset = 0;
+	//! Frame, node or edge within the current record or plan
+	idx_t item_offset = 0;
 };
 
 //! Binds the optional query_id argument shared by the history functions
@@ -193,14 +197,14 @@ void FlowFramesFunction(ClientContext &context, TableFunctionInput &data_p, Data
 	idx_t count = 0;
 	while (state.record_offset < state.records.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &record = *state.records[state.record_offset];
-		if (state.frame_offset >= record.frames.size()) {
+		if (state.item_offset >= record.frames.size()) {
 			state.record_offset++;
-			state.frame_offset = 0;
+			state.item_offset = 0;
 			continue;
 		}
-		auto &frame = record.frames[state.frame_offset];
+		auto &frame = record.frames[state.item_offset];
 		output.data[0].Append(NullableId(record.query_id));
-		output.data[1].Append(Value::UBIGINT(state.frame_offset));
+		output.data[1].Append(Value::UBIGINT(state.item_offset));
 		output.data[2].Append(Value::UBIGINT(frame.statement_index));
 		output.data[3].Append(Value::DOUBLE(frame.elapsed_ms));
 		output.data[4].Append(frame.progress_percentage < 0 ? Value(LogicalType::DOUBLE)
@@ -220,9 +224,124 @@ void FlowFramesFunction(ClientContext &context, TableFunctionInput &data_p, Data
 		output.data[17].Append(Value::UBIGINT(frame.cpu_time_ns));
 		output.data[18].Append(Value::UBIGINT(frame.running_thread_count));
 		output.data[19].Append(ThreadFramesValue(frame.threads));
-		state.frame_offset++;
+		state.item_offset++;
 		count++;
 	}
+}
+
+//! Emits a row per item of every plan of the retained queries, where GET_ITEMS returns the nodes or the edges of a
+//! plan and EMIT_ROW appends one of them to the output
+template <class GET_ITEMS, class EMIT_ROW>
+void ScanPlanItems(FlowHistoryState &state, GET_ITEMS get_items, EMIT_ROW emit_row) {
+	idx_t count = 0;
+	while (state.record_offset < state.records.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &record = *state.records[state.record_offset];
+		if (state.plan_offset >= record.plans.size()) {
+			state.record_offset++;
+			state.plan_offset = 0;
+			state.item_offset = 0;
+			continue;
+		}
+		auto &plan = *record.plans[state.plan_offset];
+		auto &items = get_items(plan);
+		if (state.item_offset >= items.size()) {
+			state.plan_offset++;
+			state.item_offset = 0;
+			continue;
+		}
+		emit_row(record, plan, state.item_offset, items[state.item_offset]);
+		state.item_offset++;
+		count++;
+	}
+}
+
+unique_ptr<FunctionData> FlowPlanBind(ClientContext &context, TableFunctionBindInput &input,
+                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
+	D_ASSERT(names.empty());
+	D_ASSERT(return_types.empty());
+	constexpr idx_t COLUMN_COUNT = 7;
+	names.reserve(COLUMN_COUNT);
+	return_types.reserve(COLUMN_COUNT);
+
+	names.emplace_back("query_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("statement_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("node_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("operator_type");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("operator_name");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("estimated_cardinality");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("details");
+	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
+
+	return BindHistoryData(input);
+}
+
+void FlowPlanFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<FlowHistoryState>();
+	ScanPlanItems(
+	    state, [](const FlowPlan &plan) -> const vector<FlowPlanNode> & { return plan.nodes; },
+	    [&](const FlowQueryRecord &record, const FlowPlan &plan, idx_t node_id, const FlowPlanNode &node) {
+		    output.data[0].Append(NullableId(record.query_id));
+		    output.data[1].Append(Value::UBIGINT(plan.statement_index));
+		    output.data[2].Append(Value::UBIGINT(node_id));
+		    output.data[3].Append(Value(LogicalOperatorToString(node.operator_type)));
+		    output.data[4].Append(Value(node.operator_name));
+		    output.data[5].Append(node.estimated_cardinality.IsValid()
+		                              ? Value::UBIGINT(node.estimated_cardinality.GetIndex())
+		                              : Value(LogicalType::UBIGINT));
+		    output.data[6].Append(Value::MAP(node.details));
+	    });
+}
+
+unique_ptr<FunctionData> FlowPlanEdgesBind(ClientContext &context, TableFunctionBindInput &input,
+                                           vector<LogicalType> &return_types, vector<Identifier> &names) {
+	D_ASSERT(names.empty());
+	D_ASSERT(return_types.empty());
+	constexpr idx_t COLUMN_COUNT = 8;
+	names.reserve(COLUMN_COUNT);
+	return_types.reserve(COLUMN_COUNT);
+
+	names.emplace_back("query_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("statement_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("edge_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("producer_node_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("consumer_node_id");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("child_index");
+	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("kind");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("join_side");
+	return_types.emplace_back(LogicalType::VARCHAR);
+
+	return BindHistoryData(input);
+}
+
+void FlowPlanEdgesFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<FlowHistoryState>();
+	ScanPlanItems(
+	    state, [](const FlowPlan &plan) -> const vector<FlowPlanEdge> & { return plan.edges; },
+	    [&](const FlowQueryRecord &record, const FlowPlan &plan, idx_t edge_id, const FlowPlanEdge &edge) {
+		    output.data[0].Append(NullableId(record.query_id));
+		    output.data[1].Append(Value::UBIGINT(plan.statement_index));
+		    output.data[2].Append(Value::UBIGINT(edge_id));
+		    output.data[3].Append(Value::UBIGINT(edge.producer_node_id));
+		    output.data[4].Append(Value::UBIGINT(edge.consumer_node_id));
+		    output.data[5].Append(edge.child_index.IsValid() ? Value::UBIGINT(edge.child_index.GetIndex())
+		                                                     : Value(LogicalType::UBIGINT));
+		    output.data[6].Append(Value(FlowPlanEdgeKindToString(edge.kind)));
+		    output.data[7].Append(edge.join_side == FlowJoinSide::NONE ? Value(LogicalType::VARCHAR)
+		                                                               : Value(FlowJoinSideToString(edge.join_side)));
+	    });
 }
 
 TableFunctionSet CreateFunctionSet(const char *name, table_function_t function, table_function_bind_t bind,
@@ -242,6 +361,9 @@ TableFunctionSet CreateFunctionSet(const char *name, table_function_t function, 
 void RegisterFlowHistoryFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore> history) {
 	loader.RegisterFunction(CreateFunctionSet("query_flow_history", FlowHistoryFunction, FlowHistoryBind, history));
 	loader.RegisterFunction(CreateFunctionSet("query_flow_frames", FlowFramesFunction, FlowFramesBind, history));
+	loader.RegisterFunction(CreateFunctionSet("query_flow_plan", FlowPlanFunction, FlowPlanBind, history));
+	loader.RegisterFunction(
+	    CreateFunctionSet("query_flow_plan_edges", FlowPlanEdgesFunction, FlowPlanEdgesBind, history));
 }
 
 } // namespace duckdb

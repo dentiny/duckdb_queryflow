@@ -27,6 +27,10 @@ public:
 	void OnTaskStart(ClientContext &context) override;
 	void OnTaskStop(ClientContext &context) override;
 
+	//! Called once DuckDB optimized the plan of the current statement. Records the plan topology if the query is
+	//! observed, leaving the plan untouched
+	void PlanOptimized(ClientContext &context, const LogicalOperator &plan);
+
 private:
 	//! Stops observing the query of the context and returns its record, or null if the sampler did not observe it
 	unique_ptr<FlowQueryRecord> StopObserving(ClientContext &context);

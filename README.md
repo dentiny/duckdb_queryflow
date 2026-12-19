@@ -94,6 +94,25 @@ SELECT frame_index, elapsed_ms, running_thread_count, cpu_time_ns, unnest(thread
 FROM query_flow_frames(42);
 ```
 
+### Plans
+Once DuckDB's optimizers are done with a statement of an observed query, the topology of its optimized logical plan is
+recorded, without changing the plan. `query_flow_plan([query_id])` lists the operators (`node_id`, numbered in preorder
+so the root is 0, `operator_type`, `operator_name`, `estimated_cardinality` and the EXPLAIN `details`) and
+`query_flow_plan_edges([query_id])` the edges between them, from `producer_node_id` to `consumer_node_id`:
+- `kind` is `child` for an operator feeding its parent, `cte_scan` for a materialized CTE feeding an operator scanning
+  it, and `recursive_cte_scan` for a recursive CTE feeding the scan of its working table, which closes a cycle.
+- `join_side` is `build` for the input a join materializes (its right input) and `probe` for the input streamed
+  through it. Range joins may materialize both inputs, and delim joins are not labelled.
+
+Statements are identified by `statement_index`. Only statements DuckDB optimizes while they run have a plan: executing
+a prepared statement reuses the plan optimized when it was prepared, and nothing is optimized while `enable_optimizer`
+is off or the `extension` optimizer is disabled.
+```sql
+SELECT n.node_id, n.operator_name, e.join_side, n.estimated_cardinality
+FROM query_flow_plan(42) n
+LEFT JOIN query_flow_plan_edges(42) e ON e.producer_node_id = n.node_id AND e.kind = 'child';
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh

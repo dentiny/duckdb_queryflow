@@ -30,6 +30,9 @@ public:
 	void Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, shared_ptr<FlowThreadTracker> thread_tracker,
 	           idx_t sample_ms) DUCKDB_EXCLUDES(lock);
 	void StatementBegin(ClientContext &context) DUCKDB_EXCLUDES(lock);
+	//! Attaches the optimized plan of the current statement to the query of the context, replacing the plan the
+	//! statement already has. No-op if the query is not observed
+	void SetStatementPlan(ClientContext &context, unique_ptr<FlowPlan> plan) DUCKDB_EXCLUDES(lock);
 	//! Stops observing the query of the context and returns its record, or null if it is not observed
 	unique_ptr<FlowQueryRecord> End(ClientContext &context) DUCKDB_EXCLUDES(lock);
 
