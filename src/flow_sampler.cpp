@@ -1,5 +1,7 @@
 #include "flow_sampler.hpp"
 
+#include "flow_stage.hpp"
+
 #include "duckdb/main/client_context.hpp"
 
 #include <chrono>
@@ -101,11 +103,31 @@ idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
 	return record.statement_count == 0 ? 0 : record.statement_count - 1;
 }
 
-void FlowSampler::CaptureEdges(const FlowQueryRecord &record, FlowFrame &frame) {
+namespace {
+
+optional_ptr<const FlowPlan> StatementPlan(const FlowQueryRecord &record, idx_t statement_index) {
 	// Until the statement is optimized, the last plan belongs to a previous statement
-	if (!record.plans.empty() && record.plans.back()->statement_index == frame.statement_index) {
-		record.plans.back()->CaptureEdges(frame);
+	if (!record.plans.empty() && record.plans.back()->statement_index == statement_index) {
+		return record.plans.back().get();
 	}
+	return nullptr;
+}
+
+} // namespace
+
+void FlowSampler::CaptureEdges(const FlowQueryRecord &record, FlowFrame &frame) {
+	auto plan = StatementPlan(record, frame.statement_index);
+	if (plan) {
+		plan->CaptureEdges(frame);
+	}
+}
+
+void FlowSampler::ClassifyStage(const FlowQueryRecord &record, FlowFrame &frame) {
+	optional_ptr<const FlowFrame> previous;
+	if (!record.frames.empty() && record.frames.back().statement_index == frame.statement_index) {
+		previous = record.frames.back();
+	}
+	frame.stage = FlowStage::Classify(StatementPlan(record, frame.statement_index), frame, previous);
 }
 
 void FlowSampler::Run() {
@@ -141,6 +163,7 @@ void FlowSampler::SampleAll() {
 			frame.statement_index = CurrentStatementIndex(*query.record);
 			query.thread_tracker->Capture(frame);
 			CaptureEdges(*query.record, frame);
+			ClassifyStage(*query.record, frame);
 			AppendFrame(query, std::move(frame));
 		} catch (...) { // NOLINT
 		}

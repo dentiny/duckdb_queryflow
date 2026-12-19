@@ -55,7 +55,7 @@ unique_ptr<FunctionData> FlowActiveBind(ClientContext &context, TableFunctionBin
                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 17;
+	constexpr idx_t COLUMN_COUNT = 18;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -69,6 +69,8 @@ unique_ptr<FunctionData> FlowActiveBind(ClientContext &context, TableFunctionBin
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("statement_index");
 	return_types.emplace_back(LogicalType::UBIGINT);
+	names.emplace_back("stage");
+	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("elapsed_ms");
 	return_types.emplace_back(LogicalType::DOUBLE);
 	names.emplace_back("frame_count");
@@ -131,19 +133,20 @@ void FlowActiveFunction(ClientContext &context, TableFunctionInput &data_p, Data
 		output.data[2].Append(Value(FlowModeToString(query.mode)));
 		output.data[3].Append(Value(query.query));
 		output.data[4].Append(Value::UBIGINT(query.statement_index));
-		output.data[5].Append(Value::DOUBLE(static_cast<double>(state.now_ns - query.start_ns) / 1e6));
-		output.data[6].Append(Value::UBIGINT(query.frame_count));
-		output.data[7].Append(Value::DOUBLE(latest.elapsed_ms));
-		output.data[8].Append(latest.progress_percentage < 0 ? Value(LogicalType::DOUBLE)
+		output.data[5].Append(Value(latest.stage));
+		output.data[6].Append(Value::DOUBLE(static_cast<double>(state.now_ns - query.start_ns) / 1e6));
+		output.data[7].Append(Value::UBIGINT(query.frame_count));
+		output.data[8].Append(Value::DOUBLE(latest.elapsed_ms));
+		output.data[9].Append(latest.progress_percentage < 0 ? Value(LogicalType::DOUBLE)
 		                                                     : Value::DOUBLE(latest.progress_percentage));
-		output.data[9].Append(Value::UBIGINT(latest.cpu_time_ns));
-		output.data[10].Append(Value::UBIGINT(latest.running_thread_count));
-		output.data[11].Append(cpu_cores);
-		output.data[12].Append(Value::UBIGINT(latest.file_read_bytes));
-		output.data[13].Append(file_read_rate);
-		output.data[14].Append(Value::UBIGINT(latest.spilled_bytes));
-		output.data[15].Append(spill_rate);
-		output.data[16].Append(Value::UBIGINT(latest.buffer_pool_used_bytes));
+		output.data[10].Append(Value::UBIGINT(latest.cpu_time_ns));
+		output.data[11].Append(Value::UBIGINT(latest.running_thread_count));
+		output.data[12].Append(cpu_cores);
+		output.data[13].Append(Value::UBIGINT(latest.file_read_bytes));
+		output.data[14].Append(file_read_rate);
+		output.data[15].Append(Value::UBIGINT(latest.spilled_bytes));
+		output.data[16].Append(spill_rate);
+		output.data[17].Append(Value::UBIGINT(latest.buffer_pool_used_bytes));
 		state.offset++;
 		count++;
 	}
