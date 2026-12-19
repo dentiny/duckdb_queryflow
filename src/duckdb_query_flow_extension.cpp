@@ -11,11 +11,15 @@
 
 namespace duckdb {
 
-static void LoadInternal(ExtensionLoader &loader) {
+namespace {
+
+void LoadInternal(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	FlowConfig::Register(config);
 	RegisterFlowStatusFunction(loader);
 }
+
+} // namespace
 
 void DuckdbQueryFlowExtension::Load(ExtensionLoader &loader) {
 	LoadInternal(loader);

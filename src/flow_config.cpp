@@ -34,19 +34,21 @@ FlowMode FlowModeFromString(const string &mode) {
 	                            FlowConfig::MODE_OPTION);
 }
 
-static void ThrowIfNull(const Value &parameter, const char *option_name) {
+namespace {
+
+void ThrowIfNull(const Value &parameter, const char *option_name) {
 	if (parameter.IsNull()) {
 		throw InvalidInputException("%s cannot be NULL", option_name);
 	}
 }
 
-static void SetMode(ClientContext &context, SetScope scope, Value &parameter) {
+void SetMode(ClientContext &context, SetScope scope, Value &parameter) {
 	ThrowIfNull(parameter, FlowConfig::MODE_OPTION);
 	auto mode = FlowModeFromString(parameter.GetValue<string>());
 	parameter = Value(FlowModeToString(mode));
 }
 
-static void SetSampleMs(ClientContext &context, SetScope scope, Value &parameter) {
+void SetSampleMs(ClientContext &context, SetScope scope, Value &parameter) {
 	ThrowIfNull(parameter, FlowConfig::SAMPLE_MS_OPTION);
 	auto sample_ms = parameter.GetValue<int64_t>();
 	if (sample_ms < FlowConfig::MIN_SAMPLE_MS) {
@@ -55,7 +57,7 @@ static void SetSampleMs(ClientContext &context, SetScope scope, Value &parameter
 	}
 }
 
-static void SetMaxHistory(ClientContext &context, SetScope scope, Value &parameter) {
+void SetMaxHistory(ClientContext &context, SetScope scope, Value &parameter) {
 	ThrowIfNull(parameter, FlowConfig::MAX_HISTORY_OPTION);
 	auto max_history = parameter.GetValue<int64_t>();
 	if (max_history < FlowConfig::MIN_MAX_HISTORY) {
@@ -64,13 +66,15 @@ static void SetMaxHistory(ClientContext &context, SetScope scope, Value &paramet
 	}
 }
 
-static ExtensionOption GlobalOnlyOption(string description, LogicalType type, set_option_callback_t set_function,
-                                        Value default_value) {
+ExtensionOption GlobalOnlyOption(string description, LogicalType type, set_option_callback_t set_function,
+                                 Value default_value) {
 	ExtensionOption option(std::move(description), std::move(type), set_function, std::move(default_value),
 	                       SetScope::GLOBAL, false, false);
 	option.supports_session = false;
 	return option;
 }
+
+} // namespace
 
 void FlowConfig::Register(DBConfig &config) {
 	config.AddExtensionOption(MODE_OPTION, "Query flow observation mode: off, observe or tap", LogicalType::VARCHAR,
