@@ -15,6 +15,12 @@ struct FlowStatusState : public GlobalTableFunctionState {
 
 unique_ptr<FunctionData> FlowStatusBind(ClientContext &context, TableFunctionBindInput &input,
                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
+	D_ASSERT(names.empty());
+	D_ASSERT(return_types.empty());
+	constexpr idx_t COLUMN_COUNT = 4;
+	names.reserve(COLUMN_COUNT);
+	return_types.reserve(COLUMN_COUNT);
+
 	names.emplace_back("mode");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("enabled");
