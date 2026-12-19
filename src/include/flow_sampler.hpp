@@ -41,9 +41,16 @@ private:
 		idx_t ticks = 0;
 	};
 
+	//! Body of the sampler thread: sleeps until a query is observed, then calls SampleAll every NextIntervalMs until
+	//! shutdown. Holds the lock except while waiting
 	void Run();
+	//! Captures one frame of every observed query that is due on this tick. Called with the lock held
 	void SampleAll();
+	//! The smallest sample_ms of the observed queries, so each of them is sampled at least as often as it asked for.
+	//! Called with the lock held and at least one query observed
 	idx_t NextIntervalMs() const;
+	//! Appends a frame to the query, first thinning out its frames and doubling its stride if MAX_FRAMES_PER_QUERY is
+	//! reached
 	static void AppendFrame(ObservedQuery &query, FlowFrame frame);
 
 	mutex lock;
