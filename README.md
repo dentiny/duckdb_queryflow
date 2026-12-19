@@ -81,6 +81,19 @@ SELECT frame_index, elapsed_ms, progress_percentage, file_read_bytes, buffer_poo
 FROM query_flow_frames(42);
 ```
 
+### Threads and CPU
+Every frame also lists the OS threads that executed tasks of the query so far (`threads`: `os_thread_id`,
+`cpu_time_ns`, `running`), their total `cpu_time_ns`, and how many of them were executing a task of the query when the
+frame was taken (`running_thread_count`). DuckDB's worker threads are shared by all queries, so only the CPU time a
+thread spends executing tasks of the query is attributed to it; work outside of tasks, such as planning, is not
+counted. Unlike the other counters, CPU time is cumulative since the query began. The CPU time of a running task is read
+from the thread's CPU clock, which is available on Linux and macOS; on other platforms the CPU time stays 0. Cores kept
+busy between two frames are the difference in `cpu_time_ns` divided by the difference in `elapsed_ms` (times 1e6).
+```sql
+SELECT frame_index, elapsed_ms, running_thread_count, cpu_time_ns, unnest(threads, recursive := true)
+FROM query_flow_frames(42);
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh

@@ -17,17 +17,20 @@ FlowSampler::~FlowSampler() {
 	}
 }
 
-void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, idx_t sample_ms) {
+void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record,
+                        shared_ptr<FlowThreadTracker> thread_tracker, idx_t sample_ms) {
 	D_ASSERT(sample_ms > 0);
 	{
 		annotated_lock_guard<annotated_mutex> guard(lock);
-		ObservedQuery query;
-		query.record = std::move(record);
-		query.sample_ms = sample_ms;
-		queries[context] = std::move(query);
+		// Started before registering the query, so a failure to start it leaves no query the caller thinks unobserved
 		if (!sampler_thread) {
 			sampler_thread = make_uniq<thread>([this]() { Run(); });
 		}
+		ObservedQuery query;
+		query.record = std::move(record);
+		query.thread_tracker = std::move(thread_tracker);
+		query.sample_ms = sample_ms;
+		queries[context] = std::move(query);
 	}
 	wakeup.notify_all();
 }
@@ -86,6 +89,7 @@ void FlowSampler::SampleAll() {
 		try {
 			auto frame = FlowSnapshotCollector::Capture(entry.first.get(), query.record->start_ns);
 			frame.statement_index = CurrentStatementIndex(*query.record);
+			query.thread_tracker->Capture(frame);
 			AppendFrame(query, std::move(frame));
 		} catch (...) { // NOLINT
 		}

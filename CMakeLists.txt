@@ -24,6 +24,8 @@ set(EXTENSION_SOURCES
     src/flow_sampler.cpp
     src/flow_snapshot.cpp
     src/flow_status_function.cpp
+    src/flow_thread_cpu.cpp
+    src/flow_thread_tracker.cpp
     src/time_utils.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})

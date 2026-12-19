@@ -2,14 +2,16 @@
 
 #include "flow_history.hpp"
 #include "flow_sampler.hpp"
+#include "flow_thread_tracker.hpp"
 
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/planner/extension_callback.hpp"
 
 namespace duckdb {
 
-//! Per-connection state that hands the query running on the connection to the sampler while it runs, and records it
-//! into the history when it ends. Owned by the ClientContext and destroyed with it
+//! Per-connection state that hands the query running on the connection to the sampler while it runs, tracks the
+//! threads executing it, and records it into the history when it ends. Owned by the ClientContext and destroyed with
+//! it
 class FlowClientState : public ClientContextState {
 public:
 	static constexpr const char *STATE_KEY = "query_flow";
@@ -21,10 +23,18 @@ public:
 	void QueryBegin(ClientContext &context) override;
 	void StatementBegin(ClientContext &context) override;
 	void QueryEnd(ClientContext &context, optional_ptr<ErrorData> error) override;
+	//! Called on the thread executing a task step of the query, possibly many threads concurrently
+	void OnTaskStart(ClientContext &context) override;
+	void OnTaskStop(ClientContext &context) override;
 
 private:
+	//! Stops observing the query of the context and returns its record, or null if the sampler did not observe it
+	unique_ptr<FlowQueryRecord> StopObserving(ClientContext &context);
+
 	shared_ptr<FlowHistoryStore> history;
 	shared_ptr<FlowSampler> sampler;
+	//! Reused by every query of the connection, tracking only while a query is observed
+	shared_ptr<FlowThreadTracker> thread_tracker;
 	//! Set while the query of the connection is observed by the sampler
 	optional_ptr<ClientContext> observed_context;
 };

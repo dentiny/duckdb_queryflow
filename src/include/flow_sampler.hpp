@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flow_history.hpp"
+#include "flow_thread_tracker.hpp"
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/condition_variable.hpp"
@@ -26,7 +27,8 @@ public:
 	FlowSampler() = default;
 	~FlowSampler();
 
-	void Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, idx_t sample_ms) DUCKDB_EXCLUDES(lock);
+	void Begin(ClientContext &context, unique_ptr<FlowQueryRecord> record, shared_ptr<FlowThreadTracker> thread_tracker,
+	           idx_t sample_ms) DUCKDB_EXCLUDES(lock);
 	void StatementBegin(ClientContext &context) DUCKDB_EXCLUDES(lock);
 	//! Stops observing the query of the context and returns its record, or null if it is not observed
 	unique_ptr<FlowQueryRecord> End(ClientContext &context) DUCKDB_EXCLUDES(lock);
@@ -36,6 +38,7 @@ public:
 private:
 	struct ObservedQuery {
 		unique_ptr<FlowQueryRecord> record;
+		shared_ptr<FlowThreadTracker> thread_tracker;
 		idx_t sample_ms = 0;
 		//! Only every stride-th tick samples the query, doubled every time its frames are thinned out
 		idx_t stride = 1;
