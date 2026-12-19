@@ -82,6 +82,20 @@ SELECT frame_index, elapsed_ms, progress_percentage, file_read_bytes, buffer_poo
 FROM query_flow_frames(42);
 ```
 
+### Active queries
+The history only holds queries once they ended. `query_flow_active()` lists the observed queries running on any
+connection right now, including the one calling it, so another connection can follow a long query while it runs. Each
+row has the `query_id`, `connection_id`, `mode`, `query`, current `statement_index`, the `elapsed_ms` so far, and the
+metrics of its latest frame, taken `elapsed_ms - frame_elapsed_ms` ago: `progress_percentage`, `cpu_time_ns`,
+`running_thread_count`, `file_read_bytes`, `spilled_bytes` and `buffer_pool_used_bytes`. The rates `cpu_cores`,
+`file_read_bytes_per_second` and `spilled_bytes_per_second` are the growth between the two latest frames, `NULL` until
+the current statement has two frames.
+```sql
+SELECT connection_id, query, elapsed_ms, progress_percentage, cpu_cores, file_read_bytes_per_second
+FROM query_flow_active()
+WHERE connection_id <> current_connection_id();
+```
+
 ### Threads and CPU
 Every frame also lists the OS threads that executed tasks of the query so far (`threads`: `os_thread_id`,
 `cpu_time_ns`, `running`, `active_edge_id`, see [Active edges](#active-edges)), their total `cpu_time_ns`, and how many of them were executing a task of the query when the

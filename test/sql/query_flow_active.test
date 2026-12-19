@@ -1,0 +1,60 @@
+# name: test/sql/query_flow_active.test
+# description: query_flow_active() reports the observed queries running on any connection, including itself
+# group: [sql]
+
+require duckdb_query_flow
+
+# Without observation, no query is active, not even this one
+query I
+SELECT count(*) FROM query_flow_active();
+----
+0
+
+statement ok
+SET query_flow_mode = 'observe';
+
+# The query calling query_flow_active() is running, so it reports itself
+query IIIIII
+SELECT query_id = current_query_id(), mode, query LIKE '%FROM query_flow_active()%', statement_index, frame_count >= 1,
+       elapsed_ms >= frame_elapsed_ms AND frame_elapsed_ms >= 0
+FROM query_flow_active()
+WHERE connection_id = current_connection_id();
+----
+true	observe	true	0	true	true
+
+# Rates need two frames of the same statement, and are never negative
+query I
+SELECT count(*) FROM query_flow_active()
+WHERE cpu_cores < 0 OR file_read_bytes_per_second < 0 OR spilled_bytes_per_second < 0
+   OR (frame_count = 1 AND (cpu_cores IS NOT NULL OR file_read_bytes_per_second IS NOT NULL OR spilled_bytes_per_second IS NOT NULL));
+----
+0
+
+# A query is no longer active once it ended
+query I
+SELECT count(*) FROM query_flow_active() WHERE query_id < current_query_id();
+----
+0
+
+statement ok
+SET query_flow_mode = 'tap';
+
+query I
+SELECT mode FROM query_flow_active() WHERE connection_id = current_connection_id();
+----
+tap
+
+# Every connection sees its own query exactly once, next to those of the other connections running at the same time
+statement ok
+SET GLOBAL query_flow_mode = 'observe';
+
+concurrentloop connection 0 8
+
+query II
+SELECT count(*) FILTER (WHERE connection_id = current_connection_id() AND query_id = current_query_id()),
+       count(*) = count(DISTINCT connection_id)
+FROM query_flow_active();
+----
+1	true
+
+endloop

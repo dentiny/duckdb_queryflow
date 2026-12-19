@@ -70,6 +70,33 @@ unique_ptr<FlowQueryRecord> FlowSampler::End(ClientContext &context) {
 	return record;
 }
 
+vector<FlowActiveQuery> FlowSampler::Active() {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	vector<FlowActiveQuery> result;
+	result.reserve(queries.size());
+	for (auto &entry : queries) {
+		auto &record = *entry.second.record;
+		auto &frames = record.frames;
+		if (frames.empty()) {
+			continue;
+		}
+		FlowActiveQuery active;
+		active.query_id = record.query_id;
+		active.connection_id = record.connection_id;
+		active.query = record.query;
+		active.mode = record.mode;
+		active.statement_index = CurrentStatementIndex(record);
+		active.start_ns = record.start_ns;
+		active.frame_count = frames.size();
+		active.latest_frame = frames.back();
+		if (frames.size() >= 2 && frames[frames.size() - 2].statement_index == frames.back().statement_index) {
+			active.previous_frame = make_uniq<FlowFrame>(frames[frames.size() - 2]);
+		}
+		result.push_back(std::move(active));
+	}
+	return result;
+}
+
 idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
 	return record.statement_count == 0 ? 0 : record.statement_count - 1;
 }

@@ -2,6 +2,7 @@
 
 #include "duckdb_query_flow_extension.hpp"
 
+#include "flow_active_function.hpp"
 #include "flow_client_state.hpp"
 #include "flow_config.hpp"
 #include "flow_history.hpp"
@@ -35,6 +36,7 @@ void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterFlowStatusFunction(loader);
 	RegisterFlowHistoryFunctions(loader, std::move(history));
+	RegisterFlowActiveFunction(loader, std::move(sampler));
 }
 
 } // namespace
