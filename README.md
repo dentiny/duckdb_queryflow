@@ -347,6 +347,11 @@ the server answers 403 unless the `Host` header names it as `127.0.0.1` or `loca
 `Origin` header, if any, is the server itself. The page is served with a Content Security Policy that allows no
 network access but the server itself.
 
+### Overhead
+On TPC-H SF10, `observe` and `tap` add up to about 2.5% to the wall and CPU time, and `query_flow_track_bytes` about
+10%, while the peak RSS stays within noise. [`benchmark/README.md`](benchmark/README.md) has the full results and how
+to reproduce them with `benchmark/tpch.sh`.
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh
