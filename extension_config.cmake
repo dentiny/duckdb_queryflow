@@ -6,4 +6,5 @@ duckdb_extension_load(duckdb_query_flow
 )
 
 # Any extra extensions that should be built
-# e.g.: duckdb_extension_load(json)
+# The tests read the exported traces back with the json extension
+duckdb_extension_load(json)

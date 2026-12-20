@@ -1,0 +1,397 @@
+# name: test/sql/query_flow_export_jsonl.test
+# description: query_flow_export_jsonl() writes the queries of the history as duckdb-flow-v0 JSON Lines: a query line
+# with the plans of its statements, then a line per frame, holding the same values as the history functions, and
+# without the SQL unless include_sql is set
+# group: [sql]
+
+require duckdb_query_flow
+
+require json
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+SET GLOBAL query_flow_max_history = 1000;
+
+# The lines of a file, numbered from 1
+statement ok
+CREATE MACRO jsonl_lines(path) AS TABLE
+SELECT generate_subscripts(lines, 1) AS line_number, unnest(lines) AS line
+FROM (SELECT string_split(rtrim(content, chr(10)), chr(10)) AS lines FROM read_text(path) WHERE content <> '');
+
+# The query lines of a file
+statement ok
+CREATE MACRO jsonl_queries(path) AS TABLE
+SELECT line_number, (line->>'query_id')::UBIGINT AS query_id, line AS header
+FROM jsonl_lines(path) WHERE line->>'type' = 'query';
+
+# Lines out of place: a line other than a query line not being a frame line of the query line before it, numbered
+# from 0, or a query line whose frame_count is not the number of frame lines following it
+statement ok
+CREATE MACRO jsonl_layout_errors(path) AS TABLE
+WITH numbered AS (
+	SELECT line_number, line, line->>'type' AS type,
+	       max(CASE WHEN line->>'type' = 'query' THEN line_number END) OVER (ORDER BY line_number) AS header_line
+	FROM jsonl_lines(path)
+), headers AS (
+	SELECT line_number AS header_line, line->>'query_id' AS header_query_id, (line->>'frame_count')::UBIGINT AS frame_count
+	FROM numbered WHERE type = 'query'
+), others AS (
+	SELECT n.*, h.header_query_id FROM numbered n LEFT JOIN headers h USING (header_line) WHERE n.type IS DISTINCT FROM 'query'
+)
+SELECT 'frame' AS kind, count(*) AS errors FROM others
+WHERE type IS DISTINCT FROM 'frame' OR header_line IS NULL OR line->>'query_id' IS DISTINCT FROM header_query_id
+   OR (line->>'frame_index')::UBIGINT IS DISTINCT FROM line_number - header_line - 1
+UNION ALL
+SELECT 'query', count(*) FROM headers h
+WHERE frame_count <> (SELECT count(*) FROM others o WHERE o.header_line = h.header_line);
+
+statement ok
+CREATE MACRO exported_nodes(path) AS TABLE
+WITH plans AS (
+	SELECT (line->>'query_id')::UBIGINT AS query_id,
+	       unnest(from_json(line->'plans', '[{"statement_index":"UBIGINT","nodes":[{"node_id":"UBIGINT","operator_type":"VARCHAR","operator_name":"VARCHAR","estimated_cardinality":"UBIGINT"}]}]')) AS plan
+	FROM jsonl_lines(path) WHERE line->>'type' = 'query'
+), nodes AS (
+	SELECT query_id, plan.statement_index, unnest(plan.nodes) AS node FROM plans
+)
+SELECT query_id, statement_index, node.node_id, node.operator_type, node.operator_name, node.estimated_cardinality
+FROM nodes;
+
+statement ok
+CREATE MACRO exported_edges(path) AS TABLE
+WITH plans AS (
+	SELECT (line->>'query_id')::UBIGINT AS query_id,
+	       unnest(from_json(line->'plans', '[{"statement_index":"UBIGINT","edges":[{"edge_id":"UBIGINT","producer_node_id":"UBIGINT","consumer_node_id":"UBIGINT","child_index":"UBIGINT","kind":"VARCHAR","join_side":"VARCHAR","tapped":"BOOLEAN"}]}]')) AS plan
+	FROM jsonl_lines(path) WHERE line->>'type' = 'query'
+), edges AS (
+	SELECT query_id, plan.statement_index, unnest(plan.edges) AS edge FROM plans
+)
+SELECT query_id, statement_index, edge.edge_id, edge.producer_node_id, edge.consumer_node_id, edge.child_index,
+       edge.kind, edge.join_side, edge.tapped
+FROM edges;
+
+# Same columns as query_flow_frames()
+statement ok
+CREATE MACRO exported_frames(path) AS TABLE
+SELECT unnest(from_json(line, '{"query_id":"UBIGINT","frame_index":"UBIGINT","statement_index":"UBIGINT","stage":"VARCHAR","elapsed_ms":"DOUBLE","progress_percentage":"DOUBLE","progress_rows_processed":"UBIGINT","progress_rows_total":"UBIGINT","file_read_bytes":"UBIGINT","file_read_calls":"UBIGINT","file_read_seconds":"DOUBLE","file_write_bytes":"UBIGINT","file_write_calls":"UBIGINT","file_write_seconds":"DOUBLE","spilled_bytes":"UBIGINT","allocated_bytes":"UBIGINT","buffer_pool_used_bytes":"UBIGINT","temp_storage_used_bytes":"UBIGINT","cpu_time_ns":"UBIGINT","running_thread_count":"UBIGINT","threads":[{"os_thread_id":"UBIGINT","cpu_time_ns":"UBIGINT","running":"BOOLEAN","active_edge_id":"UBIGINT"}]}'))
+FROM jsonl_lines(path) WHERE line->>'type' = 'frame';
+
+# Same columns as query_flow_edge_frames()
+statement ok
+CREATE MACRO exported_edge_frames(path) AS TABLE
+WITH frames AS (
+	SELECT unnest(from_json(line, '{"query_id":"UBIGINT","frame_index":"UBIGINT","statement_index":"UBIGINT","edges":[{"edge_id":"UBIGINT","row_count":"UBIGINT","chunk_count":"UBIGINT","byte_count":"UBIGINT"}]}'))
+	FROM jsonl_lines(path) WHERE line->>'type' = 'frame'
+), edges AS (
+	SELECT query_id, frame_index, statement_index, unnest(edges) AS edge FROM frames
+)
+SELECT query_id, frame_index, statement_index, edge.edge_id, edge.row_count, edge.chunk_count, edge.byte_count
+FROM edges;
+
+# Rows of the exported file missing from the history functions and the other way around, for the exported queries,
+# along with the number of rows compared
+statement ok
+CREATE MACRO export_mismatches(path) AS TABLE
+WITH exported AS (SELECT query_id FROM jsonl_queries(path)),
+plan AS (
+	SELECT query_id, statement_index, node_id, operator_type, operator_name, estimated_cardinality
+	FROM query_flow_plan() WHERE query_id IN (FROM exported)
+),
+plan_edges AS (FROM query_flow_plan_edges() WHERE query_id IN (FROM exported)),
+frames AS (FROM query_flow_frames() WHERE query_id IN (FROM exported)),
+edge_frames AS (FROM query_flow_edge_frames() WHERE query_id IN (FROM exported))
+SELECT 'nodes' AS kind, (SELECT count(*) FROM plan) AS rows,
+       (SELECT count(*) FROM (FROM exported_nodes(path) EXCEPT ALL FROM plan)) +
+       (SELECT count(*) FROM (FROM plan EXCEPT ALL FROM exported_nodes(path))) AS mismatches
+UNION ALL
+SELECT 'edges', (SELECT count(*) FROM plan_edges),
+       (SELECT count(*) FROM (FROM exported_edges(path) EXCEPT ALL FROM plan_edges)) +
+       (SELECT count(*) FROM (FROM plan_edges EXCEPT ALL FROM exported_edges(path)))
+UNION ALL
+SELECT 'frames', (SELECT count(*) FROM frames),
+       (SELECT count(*) FROM (FROM exported_frames(path) EXCEPT ALL FROM frames)) +
+       (SELECT count(*) FROM (FROM frames EXCEPT ALL FROM exported_frames(path)))
+UNION ALL
+SELECT 'edge_frames', (SELECT count(*) FROM edge_frames),
+       (SELECT count(*) FROM (FROM exported_edge_frames(path) EXCEPT ALL FROM edge_frames)) +
+       (SELECT count(*) FROM (FROM edge_frames EXCEPT ALL FROM exported_edge_frames(path)));
+
+# The query that ended last, skipping the queries checking it, which are recorded as well
+statement ok
+CREATE MACRO previous_query_id() AS (
+	SELECT max(query_id) FROM query_flow_history() WHERE query NOT LIKE '%query_flow%' AND query NOT LIKE '%previous_query%'
+);
+
+# Nothing observed yet: an empty file
+query III
+CALL query_flow_export_jsonl('__TEST_DIR__/empty.jsonl');
+----
+0	0	0
+
+query I
+SELECT count(*) FROM jsonl_lines('__TEST_DIR__/empty.jsonl');
+----
+0
+
+statement error
+CALL query_flow_export_jsonl(NULL);
+----
+path cannot be NULL
+
+statement error
+CALL query_flow_export_jsonl('__TEST_DIR__/error.jsonl', NULL);
+----
+query_id cannot be NULL
+
+statement error
+CALL query_flow_export_jsonl('__TEST_DIR__/error.jsonl', include_sql := NULL);
+----
+include_sql cannot be NULL
+
+statement error
+CALL query_flow_export_jsonl('__TEST_DIR__/error.jsonl', 123456789);
+----
+query 123456789 is not in the history
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 97 AS g, 'v' || (range % 1000) AS s FROM range(300000);
+
+statement ok
+CREATE TABLE d AS SELECT range AS g, 'group' || range AS name FROM range(97);
+
+statement ok
+SET query_flow_mode = 'tap';
+
+statement ok
+SET query_flow_track_bytes = true;
+
+# A query quoting a literal, which its plan quotes as well
+query II
+SELECT d.name, count(*) FROM t JOIN d USING (g) WHERE t.s <> 'needle_literal' AND d.g < 2 GROUP BY d.name ORDER BY d.name;
+----
+group0	3093
+group1	3093
+
+statement ok
+SET VARIABLE qid = previous_query_id();
+
+statement ok
+CREATE TABLE redacted AS FROM query_flow_export_jsonl('__TEST_DIR__/redacted.jsonl', getvariable('qid'));
+
+# One query line, then one line per frame, every one of them valid JSON
+query II
+SELECT query_count, line_count = 1 + (SELECT count(*) FROM query_flow_frames(getvariable('qid'))) FROM redacted;
+----
+1	true
+
+query II
+SELECT count(*) = (SELECT line_count FROM redacted), bool_and(json_valid(line))
+FROM jsonl_lines('__TEST_DIR__/redacted.jsonl');
+----
+true	true
+
+query I
+SELECT byte_count = (SELECT size FROM read_blob('__TEST_DIR__/redacted.jsonl')) FROM redacted;
+----
+true
+
+query II
+SELECT kind, errors FROM jsonl_layout_errors('__TEST_DIR__/redacted.jsonl') ORDER BY kind;
+----
+frame	0
+query	0
+
+# Without include_sql, neither the query, its error nor the details of the plan quote the SQL
+query I
+SELECT content NOT LIKE '%needle_literal%' FROM read_text('__TEST_DIR__/redacted.jsonl');
+----
+true
+
+query IIIIIII
+SELECT line->>'type', line->>'format', (line->>'query_id')::UBIGINT = getvariable('qid'),
+       regexp_full_match(line->>'query_hash', '[0-9a-f]{16}'), json_exists(line, '$.query'),
+       json_exists(line, '$.error'), json_exists(line, '$.plans[0].nodes[0].details')
+FROM jsonl_lines('__TEST_DIR__/redacted.jsonl') WHERE line_number = 1;
+----
+query	duckdb-flow-v0	true	true	false	false	false
+
+# The query line holds the metadata of the history
+query IIIIII
+SELECT line->>'mode', line->>'status', (line->>'statement_count')::UBIGINT, (line->>'sample_ms')::UBIGINT,
+       (line->>'connection_id')::UBIGINT = h.connection_id, (line->'duration_ms')::DOUBLE = h.duration_ms
+FROM jsonl_lines('__TEST_DIR__/redacted.jsonl'), query_flow_history(getvariable('qid')) h
+WHERE line_number = 1;
+----
+tap	SUCCEEDED	1	10	true	true
+
+# The plan, the frames and the edges of the frames, value for value
+query III
+SELECT kind, rows > 0, mismatches FROM export_mismatches('__TEST_DIR__/redacted.jsonl') ORDER BY kind;
+----
+edge_frames	true	0
+edges	true	0
+frames	true	0
+nodes	true	0
+
+# Bytes are counted on the tapped edges
+query I
+SELECT count(*) > 0 FROM exported_edge_frames('__TEST_DIR__/redacted.jsonl') WHERE byte_count > 0;
+----
+true
+
+# With include_sql, the query and the details of the plan are written too, the rest is the same
+statement ok
+CREATE TABLE with_sql AS
+FROM query_flow_export_jsonl('__TEST_DIR__/with_sql.jsonl', getvariable('qid'), include_sql := true);
+
+query IIIII
+SELECT line->>'query' = h.query, line->>'error' IS NULL, json_type(line, '$.plans[0].nodes[0].details'),
+       line->>'query_hash' = (SELECT line->>'query_hash' FROM jsonl_lines('__TEST_DIR__/redacted.jsonl') WHERE line_number = 1),
+       content LIKE '%needle_literal%'
+FROM jsonl_lines('__TEST_DIR__/with_sql.jsonl'), query_flow_history(getvariable('qid')) h, read_text('__TEST_DIR__/with_sql.jsonl')
+WHERE line_number = 1;
+----
+true	true	OBJECT	true	true
+
+query I
+SELECT r.line = w.line
+FROM jsonl_lines('__TEST_DIR__/redacted.jsonl') r JOIN jsonl_lines('__TEST_DIR__/with_sql.jsonl') w USING (line_number)
+WHERE line_number > 1
+GROUP BY ALL;
+----
+true
+
+# Queries of every kind, in both modes, failing ones included
+statement ok
+SELECT max(r) FROM (SELECT row_number() OVER (PARTITION BY g ORDER BY i) AS r FROM t);
+
+statement ok
+WITH c AS MATERIALIZED (SELECT g, count(*) AS n FROM t GROUP BY g) SELECT (SELECT sum(n) FROM c) + (SELECT count(*) FROM c);
+
+statement ok
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 1000) SELECT sum(n) FROM r;
+
+statement ok
+CREATE TABLE w AS SELECT g, sum(i) AS total FROM t GROUP BY g;
+
+statement ok
+INSERT INTO w SELECT g + 100, total FROM w WHERE g < 10;
+
+statement error
+SELECT count(CASE WHEN i = 299999 THEN error('boom') END) FROM t;
+----
+boom
+
+# The same text twice
+statement ok
+SELECT i, s FROM t ORDER BY s DESC, i DESC LIMIT 2;
+
+statement ok
+SELECT i, s FROM t ORDER BY s DESC, i DESC LIMIT 2;
+
+statement ok
+SET query_flow_mode = 'observe';
+
+statement ok
+SELECT count(DISTINCT s) FROM t;
+
+statement ok
+CREATE TABLE all_queries AS FROM query_flow_export_jsonl('__TEST_DIR__/all.jsonl', include_sql := true);
+
+# Every query that ended before the export, in the order they ended
+query II
+SELECT query_count = (
+	SELECT count(*) FROM query_flow_history()
+	WHERE query_id < (SELECT query_id FROM query_flow_history() WHERE query LIKE 'CREATE TABLE all_queries%')
+), line_count = (SELECT count(*) FROM jsonl_lines('__TEST_DIR__/all.jsonl'))
+FROM all_queries;
+----
+true	true
+
+query I
+SELECT list(query_id ORDER BY line_number) = (
+	SELECT list(query_id ORDER BY query_id) FROM query_flow_history()
+	WHERE query_id < (SELECT query_id FROM query_flow_history() WHERE query LIKE 'CREATE TABLE all_queries%')
+)
+FROM jsonl_queries('__TEST_DIR__/all.jsonl');
+----
+true
+
+query II
+SELECT count(*) > 0, bool_and(json_valid(line)) FROM jsonl_lines('__TEST_DIR__/all.jsonl');
+----
+true	true
+
+query II
+SELECT kind, errors FROM jsonl_layout_errors('__TEST_DIR__/all.jsonl') ORDER BY kind;
+----
+frame	0
+query	0
+
+query III
+SELECT kind, rows > 0, mismatches FROM export_mismatches('__TEST_DIR__/all.jsonl') ORDER BY kind;
+----
+edge_frames	true	0
+edges	true	0
+frames	true	0
+nodes	true	0
+
+query III
+SELECT header->>'mode', header->>'status', count(*) > 0
+FROM jsonl_queries('__TEST_DIR__/all.jsonl')
+GROUP BY ALL ORDER BY ALL;
+----
+observe	SUCCEEDED	true
+tap	FAILED	true
+tap	SUCCEEDED	true
+
+query I
+SELECT header->>'error' LIKE '%boom%' FROM jsonl_queries('__TEST_DIR__/all.jsonl') WHERE header->>'status' = 'FAILED';
+----
+true
+
+# Queries with the same text have the same hash, and only those
+query II
+SELECT count(DISTINCT header->>'query') = count(DISTINCT header->>'query_hash'),
+       max(occurrences) FILTER (WHERE query LIKE 'SELECT i, s FROM t ORDER BY s DESC%')
+FROM (
+	SELECT header, header->>'query' AS query, count(*) OVER (PARTITION BY header->>'query_hash') AS occurrences
+	FROM jsonl_queries('__TEST_DIR__/all.jsonl')
+);
+----
+true	2
+
+# An existing file is overwritten
+statement ok
+CREATE TABLE overwritten AS FROM query_flow_export_jsonl('__TEST_DIR__/all.jsonl', getvariable('qid'));
+
+query II
+SELECT line_count = (SELECT line_count FROM redacted), line_count = (SELECT count(*) FROM jsonl_lines('__TEST_DIR__/all.jsonl'))
+FROM overwritten;
+----
+true	true
+
+# A query that is not in the history leaves the file as it was
+statement error
+CALL query_flow_export_jsonl('__TEST_DIR__/all.jsonl', 123456789);
+----
+query 123456789 is not in the history
+
+query I
+SELECT count(*) = (SELECT line_count FROM redacted) FROM jsonl_lines('__TEST_DIR__/all.jsonl');
+----
+true
+
+# Writing files follows the file system permissions
+statement ok
+SET enable_external_access = false;
+
+statement error
+CALL query_flow_export_jsonl('/query_flow_denied/denied.jsonl');
+----
+disabled by configuration

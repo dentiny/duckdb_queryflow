@@ -61,7 +61,8 @@ D SELECT * FROM query_flow_status();
 ### Query history
 While `query_flow_mode` is not `off`, every query of the connection is recorded when it ends. `query_flow_history()`
 lists the retained queries of all connections, oldest first: `query_id`, `connection_id`, `status` (`SUCCEEDED`,
-`FAILED` or `CANCELLED`), `mode`, `query`, `error`, `statement_count` and `duration_ms`.
+`FAILED` or `CANCELLED`), `mode`, `query`, `error`, `statement_count`, `duration_ms` and `sample_ms`, the interval
+between its frames (see [Frames](#frames)).
 The history is kept in memory only and holds at most `query_flow_max_history` queries.
 ```sql
 SET query_flow_mode = 'observe';
@@ -236,6 +237,23 @@ Unobserved queries keep DuckDB's progress bar.
 character, from 0 to 4 dots high, with `max` (by default the largest value) as a full bar:
 ```sql
 SELECT query_flow_sparkline(list(running_thread_count ORDER BY frame_index), 4) FROM query_flow_frames(42);
+```
+
+### Export
+`query_flow_export_jsonl(path, [query_id], include_sql := false)` writes the queries of the history, or only one of
+them, to a file as JSON Lines in the `duckdb-flow-v0` format, and returns the `query_count`, `line_count` and
+`byte_count` it wrote. An existing file is overwritten. Every query is written as a `query` line followed by one
+`frame` line per frame, oldest first:
+- The `query` line holds the `format`, the metadata of `query_flow_history()`, its `frame_count`, and the `plans` of
+  its statements, each with the `nodes` and `edges` of `query_flow_plan()` and `query_flow_plan_edges()`.
+- A `frame` line holds the columns of `query_flow_frames()` and the `edges` of `query_flow_edge_frames()`.
+
+Counters stay cumulative, as in the frames. The trace leaves out what may quote the SQL or the data unless
+`include_sql` is set: the `query`, its `error` and the `details` of the plan operators. The `query_hash`, a 64-bit
+FNV-1a hash of the query in hex, still tells which traces are of the same query.
+```sql
+CALL query_flow_export_jsonl('trace.jsonl', 42);
+SELECT line->>'type', line->>'stage' FROM read_json_objects('trace.jsonl') t(line);
 ```
 
 ## Running the tests

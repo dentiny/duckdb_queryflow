@@ -5,6 +5,7 @@
 #include "flow_active_function.hpp"
 #include "flow_client_state.hpp"
 #include "flow_config.hpp"
+#include "flow_export_function.hpp"
 #include "flow_history.hpp"
 #include "flow_history_function.hpp"
 #include "flow_optimizer.hpp"
@@ -37,7 +38,8 @@ void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterFlowStatusFunction(loader);
 	RegisterFlowHistoryFunctions(loader, history);
-	RegisterFlowProgressFunctions(loader, std::move(history));
+	RegisterFlowProgressFunctions(loader, history);
+	RegisterFlowExportFunctions(loader, std::move(history));
 	RegisterFlowActiveFunction(loader, std::move(sampler));
 }
 

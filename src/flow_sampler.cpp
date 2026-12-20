@@ -29,6 +29,7 @@ void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> reco
 			sampler_thread = make_uniq<thread>([this]() { Run(); });
 		}
 		ObservedQuery query;
+		record->sample_ms = sample_ms;
 		query.record = std::move(record);
 		query.thread_tracker = std::move(thread_tracker);
 		query.sample_ms = sample_ms;
@@ -198,6 +199,7 @@ void FlowSampler::AppendFrame(ObservedQuery &query, FlowFrame frame) {
 		}
 		frames.resize(kept);
 		query.stride *= 2;
+		query.record->sample_ms *= 2;
 	}
 	frames.push_back(std::move(frame));
 }

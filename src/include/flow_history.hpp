@@ -30,6 +30,9 @@ struct FlowQueryRecord {
 	//! Monotonic begin and end, see FlowMonotonicNanos
 	int64_t start_ns = 0;
 	int64_t end_ns = 0;
+	//! Interval between the frames of the query, in milliseconds: query_flow_sample_ms when it began, doubled every
+	//! time its frames were thinned out. It is sampled more often while a query asking for a shorter interval runs
+	idx_t sample_ms = 0;
 	//! Sampled frames, oldest first: a baseline frame when the query began, the periodic samples, and a final frame
 	//! when it ended
 	vector<FlowFrame> frames;
