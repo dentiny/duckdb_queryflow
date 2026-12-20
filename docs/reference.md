@@ -3,12 +3,14 @@
 Everything `duckdb_query_flow` provides, setting by setting and function by function.
 
 ## Loading
-The shell built by `make`, `./build/release/duckdb`, has the extension loaded already. Any other DuckDB client of the
-same version as the `duckdb` submodule can load the loadable binary instead. It is not signed, so the client must allow
-unsigned extensions, such as the CLI started with `duckdb -unsigned`:
+The extension is distributed as a DuckDB community extension:
 ```sql
-LOAD 'build/release/extension/duckdb_query_flow/duckdb_query_flow.duckdb_extension';
+FORCE INSTALL duckdb_query_flow FROM community;
+LOAD duckdb_query_flow;
 ```
+A local build with `make` produces `./build/release/duckdb`, which has the extension loaded already, and the unsigned
+binary `build/release/extension/duckdb_query_flow/duckdb_query_flow.duckdb_extension`, which a client of the same
+version allowing unsigned extensions, such as `duckdb -unsigned`, can `LOAD` by its path.
 
 ## Python
 The extension loads into the `duckdb` Python package of the same version. A cursor is another connection to the same
@@ -19,8 +21,9 @@ import time
 
 import duckdb
 
-con = duckdb.connect(config={'allow_unsigned_extensions': 'true'})
-con.load_extension('build/release/extension/duckdb_query_flow/duckdb_query_flow.duckdb_extension')
+con = duckdb.connect()
+con.install_extension('duckdb_query_flow', repository='community', force_install=True)
+con.load_extension('duckdb_query_flow')
 con.execute("SET GLOBAL query_flow_mode = 'tap'")
 con.execute("CREATE TABLE t AS SELECT range AS i, range % 1000 AS g FROM range(100000000)")
 
