@@ -42,8 +42,16 @@ CALL query_flow_export_html('flow.html', 42);
 ```
 ![The replay of TPC-H Q9 on SF10, stopped while join #8 builds its hash table](docs/images/replay.png)
 
-Also available as JSON Lines (`query_flow_export_jsonl`) and as a profiling format
-(`EXPLAIN ANALYZE (FORMAT flow_html)`).
+Also available as JSON Lines (`query_flow_export_jsonl`).
+
+### DuckDB profiling output
+```sql
+PRAGMA enable_profiling = 'flow_html';
+PRAGMA profiling_output = 'report.flow_html';
+SELECT ...;  -- report.flow_html is the replay page above
+```
+No `query_flow_mode` needed: the profiled query is observed on its own. `EXPLAIN ANALYZE (FORMAT flow_html)` returns the
+same page.
 
 ## Architecture
 ```mermaid
