@@ -5,6 +5,17 @@ memory. A pure extension, with no patches to DuckDB.
 
 ![The live dashboard following a running four-way join on TPC-H SF10](docs/images/live-dashboard.png)
 
+## Quick start
+```sql
+FORCE INSTALL duckdb_query_flow FROM community;
+LOAD duckdb_query_flow;
+SET query_flow_mode = 'tap';
+
+-- run any query, then
+SELECT query_id, status, duration_ms, left(query, 40) AS query FROM query_flow_history();
+```
+Every setting and function, plus Python usage, is in [`docs/reference.md`](docs/reference.md).
+
 ## Features
 
 ### Live dashboard
@@ -33,16 +44,6 @@ CALL query_flow_export_html('flow.html', 42);
 
 Also available as JSON Lines (`query_flow_export_jsonl`) and as a profiling format
 (`EXPLAIN ANALYZE (FORMAT flow_html)`).
-
-## Quick start
-```sql
-LOAD 'build/release/extension/duckdb_query_flow/duckdb_query_flow.duckdb_extension';
-SET query_flow_mode = 'tap';
-
--- run any query, then
-SELECT query_id, status, duration_ms, left(query, 40) AS query FROM query_flow_history();
-```
-Every setting and function, plus Python usage, is in [`docs/reference.md`](docs/reference.md).
 
 ## Architecture
 ```mermaid
@@ -81,10 +82,3 @@ flowchart LR
 ```
 A background sampler reads the running query every `query_flow_sample_ms` (100 ms by default) and stores each sample
 as a frame. Finished queries stay in a bounded history.
-
-## Build and test
-```sh
-make        # build/release/duckdb has the extension loaded
-make test
-```
-On TPC-H SF10 the overhead is about 2.5% ([benchmark](benchmark/README.md)).
