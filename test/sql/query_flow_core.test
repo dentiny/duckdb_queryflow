@@ -5,10 +5,10 @@
 require duckdb_query_flow
 
 # Default status and setting validation
-query TTIITT
-SELECT mode, enabled, sample_ms, max_history, track_bytes, progress_bar FROM query_flow_status();
+query TTIITTT
+SELECT mode, enabled, sample_ms, max_history, max_memory, track_bytes, progress_bar FROM query_flow_status();
 ----
-off	false	100	64	false	true
+off	false	100	64	64.0 MiB	false	true
 
 statement error
 SET query_flow_mode = 'invalid';
@@ -29,6 +29,26 @@ statement error
 SET GLOBAL query_flow_max_history = 0;
 ----
 query_flow_max_history must be at least 1
+
+statement error
+SET GLOBAL query_flow_max_memory = '0MB';
+----
+query_flow_max_memory must be greater than 0
+
+statement error
+SET GLOBAL query_flow_max_memory = 'lots';
+----
+Invalid value 'lots' for query_flow_max_memory
+
+statement error
+SET GLOBAL query_flow_max_memory = '-1GB';
+----
+Memory cannot be negative
+
+statement error
+SET GLOBAL query_flow_max_memory = NULL;
+----
+query_flow_max_memory cannot be NULL
 
 statement error
 SET query_flow_track_bytes = NULL;
@@ -110,6 +130,60 @@ true
 
 statement ok
 SET GLOBAL query_flow_max_history = 64;
+
+# History respects max_memory: the oldest queries are evicted, and the frames of a query too large on its own are
+# thinned out, keeping its baseline and final frames
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_max_memory = '4KB';
+
+query T
+SELECT max_memory FROM query_flow_status();
+----
+3.9 KiB
+
+statement ok
+SELECT count(*) FROM range(300000000) r(i) WHERE hash(i) % 7 = 1;
+
+query IIII
+WITH q AS (
+	SELECT query_id, sample_ms, memory_bytes FROM query_flow_history() WHERE query LIKE '%hash(i) % 7 = 1%'
+), f AS (
+	SELECT * FROM query_flow_frames() WHERE query_id = (SELECT query_id FROM q)
+)
+SELECT (SELECT sample_ms > 10 FROM q),
+       (SELECT memory_bytes <= 4000 FROM q),
+       (SELECT first(stage ORDER BY frame_index) = 'Planning' FROM f),
+       (SELECT first(stage ORDER BY frame_index DESC) = 'Finished' FROM f);
+----
+true	true	true	true
+
+statement ok
+SELECT 42;
+
+query I
+SELECT sum(memory_bytes) <= 4000 FROM query_flow_history();
+----
+true
+
+statement ok
+SET GLOBAL query_flow_max_memory = '1GB';
+
+statement ok
+SELECT count(*) FROM range(100000000) r(i) WHERE hash(i) % 7 = 2;
+
+query I
+SELECT sample_ms FROM query_flow_history() WHERE query LIKE '%hash(i) % 7 = 2%';
+----
+10
+
+statement ok
+SET GLOBAL query_flow_max_memory = '64MiB';
+
+statement ok
+RESET threads;
 
 # Active queries: sees itself, non-negative rates, and concurrent connections each see themselves
 query IIII

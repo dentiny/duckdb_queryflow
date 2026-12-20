@@ -128,19 +128,34 @@ struct FlowQueryRecord {
 	double DurationMs() const {
 		return TimePoint::ElapsedSeconds(start_time, end_time) * 1e3;
 	}
+	//! Estimated bytes the record takes in memory, dominated by its frames
+	idx_t MemoryUsage() const;
 };
 
 //! In-memory history of finished queries, shared by all connections of a database and lost when it is closed.
-//! Bounded by query_flow_max_history: the oldest query is evicted first
+//! Bounded by query_flow_max_history and query_flow_max_memory: the oldest queries are evicted first, and the newest
+//! query is always kept
 class FlowHistoryStore {
 public:
-	void Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history) DUCKDB_EXCLUDES(lock);
+	//! Prepares a finished query for the history: drops the spare capacity of its frames, and thins them out until it
+	//! fits in max_memory on its own, as the sampler does for a long running query. Its baseline and final frames are
+	//! always kept
+	static void Fit(FlowQueryRecord &record, idx_t max_memory);
+
+	void Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history, idx_t max_memory) DUCKDB_EXCLUDES(lock);
 	//! The retained queries, oldest first
 	vector<shared_ptr<const FlowQueryRecord>> Snapshot() const DUCKDB_EXCLUDES(lock);
 
 private:
+	struct Entry {
+		shared_ptr<const FlowQueryRecord> record;
+		idx_t memory_usage;
+	};
+
 	mutable annotated_mutex lock;
-	deque<shared_ptr<const FlowQueryRecord>> records DUCKDB_GUARDED_BY(lock);
+	deque<Entry> records DUCKDB_GUARDED_BY(lock);
+	//! Sum of the memory usage of the records
+	idx_t memory_usage DUCKDB_GUARDED_BY(lock) = 0;
 };
 
 } // namespace duckdb
