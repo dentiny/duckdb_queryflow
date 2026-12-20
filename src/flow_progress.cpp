@@ -1,9 +1,16 @@
-#include "flow_progress_line.hpp"
+#include "flow_progress.hpp"
 
+#include "flow_stage.hpp"
+
+#include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/printer.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/unicode_bar.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
-#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace duckdb {
 
@@ -30,7 +37,6 @@ void FlowProgressWindow::Add(FlowProgressSample sample) {
 		}
 	}
 	samples.push_back(std::move(sample));
-	// The rates need the last sample at or before the start of their window, the waveform the last few samples
 	auto window_start_ms = samples.back().elapsed_ms - RATE_WINDOW_MS;
 	idx_t drop = 0;
 	while (samples.size() - drop > WAVEFORM_INTERVALS + 1 && samples[drop + 1].elapsed_ms <= window_start_ms) {
@@ -89,7 +95,6 @@ vector<double> FlowProgressWindow::CoreHistory() const {
 
 namespace {
 
-//! Braille dots of a bar of each height, bottom up, in the left and the right column of a character
 constexpr uint8_t LEFT_BAR_DOTS[] = {0x00, 0x40, 0x44, 0x46, 0x47};
 constexpr uint8_t RIGHT_BAR_DOTS[] = {0x00, 0x80, 0xA0, 0xB0, 0xB8};
 constexpr idx_t MAX_BAR_HEIGHT = 4;
@@ -103,25 +108,23 @@ idx_t BarHeight(double value, double max) {
 }
 
 void AppendBraille(string &result, uint8_t dots) {
-	// U+2800 + dots, encoded in UTF-8
 	result += static_cast<char>(0xE2);
 	result += static_cast<char>(0xA0 | (dots >> 6));
 	result += static_cast<char>(0x80 | (dots & 0x3F));
 }
 
-const char *const PARTIAL_BLOCKS[] = {"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"};
-constexpr idx_t PARTIAL_BLOCK_COUNT = 8;
-
-string ProgressBar(double percentage) {
+string FormatProgressBar(double percentage) {
+	constexpr auto PARTIAL_COUNT = UnicodeBar::PartialBlocksCount();
+	auto partial_blocks = UnicodeBar::PartialBlocks();
 	auto eighths = static_cast<idx_t>(MaxValue(MinValue(percentage, 100.0), 0.0) / 100.0 *
-	                                  static_cast<double>(FlowProgressLine::BAR_WIDTH * PARTIAL_BLOCK_COUNT));
+	                                  static_cast<double>(FlowProgressLine::BAR_WIDTH * PARTIAL_COUNT));
 	string result = "▕";
 	idx_t columns = 0;
-	for (; columns < eighths / PARTIAL_BLOCK_COUNT; columns++) {
-		result += "█";
+	for (; columns < eighths / PARTIAL_COUNT; columns++) {
+		result += UnicodeBar::FullBlock();
 	}
-	if (eighths % PARTIAL_BLOCK_COUNT != 0) {
-		result += PARTIAL_BLOCKS[eighths % PARTIAL_BLOCK_COUNT];
+	if (eighths % PARTIAL_COUNT != 0) {
+		result += partial_blocks[eighths % PARTIAL_COUNT];
 		columns++;
 	}
 	result += string(FlowProgressLine::BAR_WIDTH - columns, ' ');
@@ -142,19 +145,7 @@ string FormatCount(double count) {
 }
 
 string FormatBytes(double bytes) {
-	if (bytes < 1e3) {
-		return StringUtil::Format("%.0f B", bytes);
-	}
-	if (bytes < 1e6) {
-		return StringUtil::Format("%.1f KB", bytes / 1e3);
-	}
-	if (bytes < 1e9) {
-		return StringUtil::Format("%.1f MB", bytes / 1e6);
-	}
-	if (bytes < 1e12) {
-		return StringUtil::Format("%.1f GB", bytes / 1e9);
-	}
-	return StringUtil::Format("%.1f TB", bytes / 1e12);
+	return StringUtil::BytesToHumanReadableString(static_cast<idx_t>(MaxValue(bytes, 0.0)), 1000);
 }
 
 string FormatElapsed(double elapsed_ms) {
@@ -169,11 +160,9 @@ string FormatElapsed(double elapsed_ms) {
 	return StringUtil::Format("%lluh%02llum", total_seconds / 3600, total_seconds % 3600 / 60);
 }
 
-//! The first columns of the text
 string Truncate(const string &text, idx_t width) {
 	idx_t columns = 0;
 	for (idx_t i = 0; i < text.size(); i++) {
-		// Every byte but the continuation bytes of UTF-8 starts a code point
 		if ((static_cast<uint8_t>(text[i]) & 0xC0) != 0x80) {
 			if (columns == width) {
 				return text.substr(0, i);
@@ -186,11 +175,8 @@ string Truncate(const string &text, idx_t width) {
 
 struct LineField {
 	string text;
-	//! Fields with a higher priority are dropped first
 	idx_t priority;
-	//! ANSI color code, or null
 	const char *color = nullptr;
-	//! Separates the field from the previous one
 	const char *separator = " │ ";
 };
 
@@ -202,6 +188,23 @@ idx_t LineWidth(const vector<LineField> &fields) {
 		width += FlowProgressLine::Width(fields[i].text) + (i > 0 ? FlowProgressLine::Width(fields[i].separator) : 0);
 	}
 	return width;
+}
+
+bool TerminalEnabled() {
+	try {
+		return Printer::IsTerminal(OutputStream::STREAM_STDOUT);
+	} catch (...) { // NOLINT
+		return false;
+	}
+}
+
+bool ColorEnabled() {
+#ifdef DUCKDB_WINDOWS
+	return false;
+#else
+	auto no_color = std::getenv("NO_COLOR");
+	return !no_color || no_color[0] == '\0';
+#endif
 }
 
 } // namespace
@@ -222,7 +225,6 @@ idx_t FlowProgressLine::Width(const string &text) {
 	idx_t width = 0;
 	for (idx_t i = 0; i < text.size(); i++) {
 		if (text[i] == '\033') {
-			// An escape sequence ends with its first letter
 			while (i + 1 < text.size() && !StringUtil::CharacterIsAlpha(text[i + 1])) {
 				i++;
 			}
@@ -240,14 +242,12 @@ string FlowProgressLine::Render(double percentage, double elapsed_ms, const Flow
 	fields.push_back({percentage < 0 ? string(" --%")
 	                                 : StringUtil::Format("%3d%%", static_cast<int32_t>(MinValue(percentage, 100.0))),
 	                  0});
-	fields.push_back({ProgressBar(percentage), 7, nullptr, " "});
+	fields.push_back({FormatProgressBar(percentage), 7, nullptr, " "});
 	if (!window.Empty()) {
 		auto &latest = window.Latest();
-		// The rates the stage may carry are shown in fields of their own
 		auto stage = latest.stage.substr(0, latest.stage.find(", "));
 		fields.push_back({stage, STAGE_PRIORITY, "36"});
 
-		// The waveform keeps its width, the oldest intervals are blank until there are enough of them
 		auto cores = window.CoreHistory();
 		cores.insert(cores.begin(), FlowProgressWindow::WAVEFORM_INTERVALS - cores.size(), 0.0);
 		double cpu_ns_per_second;
@@ -276,7 +276,6 @@ string FlowProgressLine::Render(double percentage, double elapsed_ms, const Flow
 	}
 	fields.push_back({FormatElapsed(elapsed_ms), 3});
 
-	// Drops the least important field, the rightmost of them on ties, until the line fits
 	while (LineWidth(fields) > width) {
 		optional_idx least_important;
 		for (idx_t i = 0; i < fields.size(); i++) {
@@ -290,7 +289,6 @@ string FlowProgressLine::Render(double percentage, double elapsed_ms, const Flow
 		}
 		fields.erase(fields.begin() + static_cast<int64_t>(least_important.GetIndex()));
 	}
-	// Then shortens the stage, or drops it if too little of it would be left
 	if (fields.size() > 1 && LineWidth(fields) > width) {
 		auto &stage = fields[1];
 		auto other_width = LineWidth(fields) - Width(stage.text);
@@ -301,7 +299,6 @@ string FlowProgressLine::Render(double percentage, double elapsed_ms, const Flow
 			fields.pop_back();
 		}
 	}
-	// Only the percentage is left, which may still be too wide
 	if (fields.size() == 1) {
 		fields[0].text = Truncate(fields[0].text, width);
 	}
@@ -318,6 +315,58 @@ string FlowProgressLine::Render(double percentage, double elapsed_ms, const Flow
 		}
 	}
 	return result;
+}
+
+FlowProgressDisplay::FlowProgressDisplay(ClientContext &context_p, shared_ptr<FlowSampler> sampler_p)
+    : context(context_p), sampler(std::move(sampler_p)), enabled(TerminalEnabled()), color(enabled && ColorEnabled()),
+      thread_count(NumericCast<idx_t>(TaskScheduler::GetScheduler(context_p).NumberOfThreads())),
+      start(TimePoint::Tick()) {
+}
+
+void FlowProgressDisplay::Update(double percentage) {
+	if (!enabled || (drawn && last_draw.ElapsedMillis() < REDRAW_INTERVAL_MS)) {
+		return;
+	}
+	auto frame = sampler->Latest(context);
+	if (frame) {
+		window.Add(FlowProgressSample::FromFrame(*frame));
+	}
+	Draw(percentage);
+}
+
+void FlowProgressDisplay::Finish() {
+	if (!enabled) {
+		return;
+	}
+	auto frame = sampler->Latest(context);
+	if (frame) {
+		window.Add(FlowProgressSample::FromFrame(*frame));
+	}
+	if (!window.Empty()) {
+		auto finished = window.Latest();
+		finished.stage = FlowStage::FINISHED;
+		window.Add(std::move(finished));
+	}
+	Draw(100);
+	Printer::RawPrint(OutputStream::STREAM_STDOUT, "\n");
+	Printer::Flush(OutputStream::STREAM_STDOUT);
+}
+
+void FlowProgressDisplay::Draw(double percentage) {
+	auto elapsed_ms = start.ElapsedSeconds() * 1e3;
+	auto terminal_width = Printer::TerminalWidth();
+	auto width = terminal_width > 1 ? terminal_width - 1 : 1;
+	auto line = FlowProgressLine::Render(percentage, elapsed_ms, window, thread_count, width, color);
+	auto line_width = FlowProgressLine::Width(line);
+	string output = "\r" + line;
+	if (line_width < printed_width) {
+		output += string(printed_width - line_width, ' ');
+	}
+	Printer::RawPrint(OutputStream::STREAM_STDOUT, output);
+	Printer::Flush(OutputStream::STREAM_STDOUT);
+	printed_width = line_width;
+	last_draw = TimePoint::Tick();
+	drawn = true;
 }
 
 } // namespace duckdb

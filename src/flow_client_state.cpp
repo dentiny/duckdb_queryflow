@@ -1,26 +1,25 @@
 #include "flow_client_state.hpp"
 
-#include "flow_html_exporter.hpp"
+#include "flow_export.hpp"
 #include "flow_profiler_renderer.hpp"
-#include "flow_progress_display.hpp"
+#include "flow_progress.hpp"
 #include "flow_stage.hpp"
-#include "flow_tap_inserter.hpp"
-#include "time_utils.hpp"
+#include "flow_tap.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 
 namespace duckdb {
 
 namespace {
 
-//! Captures a frame closing the record, without its stage. DuckDB resets the progress before QueryEnd and before it
-//! renders a profile, so the frame keeps the last progress that was observed
 FlowFrame CaptureClosingFrame(ClientContext &context, const FlowQueryRecord &record,
                               const FlowThreadTracker &thread_tracker) {
-	auto frame = FlowSnapshotCollector::Capture(context, record.start_ns);
+	auto frame = FlowSnapshotCollector::Capture(context, record.start_time);
 	frame.statement_index = FlowSampler::CurrentStatementIndex(record);
 	thread_tracker.Capture(frame);
 	FlowSampler::CaptureEdges(record, frame);
@@ -33,6 +32,16 @@ FlowFrame CaptureClosingFrame(ClientContext &context, const FlowQueryRecord &rec
 	return frame;
 }
 
+void FlowOptimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	if (!plan) {
+		return;
+	}
+	auto state = input.context.registered_state->Get<FlowClientState>(FlowClientState::STATE_KEY);
+	if (state) {
+		state->PlanOptimized(input.context, *plan);
+	}
+}
+
 } // namespace
 
 FlowClientState::FlowClientState(shared_ptr<FlowHistoryStore> history_p, shared_ptr<FlowSampler> sampler_p)
@@ -41,10 +50,15 @@ FlowClientState::FlowClientState(shared_ptr<FlowHistoryStore> history_p, shared_
 }
 
 FlowClientState::~FlowClientState() {
-	// Normally QueryEnd already stopped the observation, unless the context is destroyed during stack unwinding
 	if (observed_context) {
 		StopObserving(*observed_context);
 	}
+}
+
+void FlowClientState::RegisterOptimizer(DBConfig &config) {
+	OptimizerExtension extension;
+	extension.optimize_function = FlowOptimize;
+	OptimizerExtension::Register(config, std::move(extension));
 }
 
 unique_ptr<FlowQueryRecord> FlowClientState::StopObserving(ClientContext &context) {
@@ -79,13 +93,11 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 	}
 	RestoreProgressDisplay(context);
 	profile_page_path.clear();
-	// Observing a query must never fail it
 	bool progress_bar = false;
 	try {
 		auto config = FlowConfig::Get(context);
 		auto mode = config.mode;
 		if (!config.Enabled()) {
-			// The flow_html profile of a query replays its flow, so the query is observed even if the mode is off
 			if (!FlowProfilerRenderer::ProfilesQueries(context)) {
 				return;
 			}
@@ -99,11 +111,10 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		record->connection_id = context.GetConnectionId();
 		record->query = context.GetCurrentQuery();
 		record->mode = mode;
-		record->start_ns = FlowMonotonicNanos();
+		record->start_time = TimePoint::Tick();
 		auto baseline = FlowSnapshotCollector::CaptureBaseline(context);
 		baseline.stage = FlowStage::PLANNING;
 		record->frames.push_back(std::move(baseline));
-		// Begins before the sampler can capture the query, so no frame shows the threads of the previous query
 		thread_tracker->Begin();
 		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));
 		observed_context = &context;
@@ -133,7 +144,6 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	if (!observed_context) {
 		return;
 	}
-	// QueryEnd also runs while a connection is being destroyed, so it must not throw
 	try {
 		string page_path;
 		std::swap(page_path, profile_page_path);
@@ -142,7 +152,7 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 		if (!record) {
 			return;
 		}
-		record->end_ns = FlowMonotonicNanos();
+		record->end_time = TimePoint::Tick();
 		if (error && error->HasError()) {
 			record->status =
 			    error->Type() == ExceptionType::INTERRUPT ? FlowQueryStatus::CANCELLED : FlowQueryStatus::FAILED;
@@ -172,7 +182,7 @@ unique_ptr<FlowQueryRecord> FlowClientState::SnapshotObservedQuery(ClientContext
 	if (!record) {
 		return nullptr;
 	}
-	record->end_ns = FlowMonotonicNanos();
+	record->end_time = TimePoint::Tick();
 	auto frame = CaptureClosingFrame(context, *record, *thread_tracker);
 	FlowSampler::ClassifyStage(*record, frame);
 	record->frames.push_back(std::move(frame));
@@ -191,7 +201,6 @@ void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &pla
 	if (!observed_context) {
 		return;
 	}
-	// An exception thrown here would fail the query. If tapping fails half way, the taps already placed are harmless
 	try {
 		auto flow_plan = FlowPlan::Extract(plan);
 		if (observed_mode == FlowMode::TAP) {
@@ -202,7 +211,6 @@ void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &pla
 	}
 }
 
-// An exception thrown here would fail the task, and with it the query
 void FlowClientState::OnTaskStart(ClientContext &context) {
 	try {
 		thread_tracker->TaskStart();

@@ -1,0 +1,169 @@
+# name: test/sql/query_flow_export.test
+# description: JSONL export, HTML replay export, and flow_html profiler format
+# group: [sql]
+
+require duckdb_query_flow
+
+require json
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+# Empty history exports cleanly
+query III
+CALL query_flow_export_jsonl('__TEST_DIR__/empty.jsonl');
+----
+0	0	0
+
+query II
+SELECT query_count, byte_count > 0 FROM query_flow_export_html('__TEST_DIR__/empty.html');
+----
+0	true
+
+# Argument validation
+statement error
+CALL query_flow_export_jsonl(NULL);
+----
+path cannot be NULL
+
+statement error
+CALL query_flow_export_html('__TEST_DIR__/err.html', NULL);
+----
+query_id cannot be NULL
+
+statement error
+CALL query_flow_export_html('__TEST_DIR__/err.html', include_sql := NULL);
+----
+include_sql cannot be NULL
+
+statement error
+CALL query_flow_export_jsonl('__TEST_DIR__/err.jsonl', 123456789);
+----
+query 123456789 is not in the history
+
+# Run a tapped query containing </script> markup to test redaction and HTML escaping
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 10 AS g, 'v' || (range % 50) AS s FROM range(5000);
+
+statement ok
+SET query_flow_mode = 'tap';
+
+statement ok
+SET query_flow_track_bytes = true;
+
+query I
+SELECT count(*) FROM t WHERE s <> '</script><script>alert(1)</script>' AND g < 2;
+----
+1000
+
+statement ok
+SET VARIABLE qid = (SELECT max(query_id) FROM query_flow_history() WHERE query LIKE '%alert(1)%');
+
+# JSONL export: redacted by default, SQL included on request
+query III
+SELECT query_count, line_count = 1 + (SELECT count(*) FROM query_flow_frames(getvariable('qid'))),
+       byte_count = (SELECT size FROM read_blob('__TEST_DIR__/redacted.jsonl'))
+FROM query_flow_export_jsonl('__TEST_DIR__/redacted.jsonl', getvariable('qid'));
+----
+1	true	true
+
+query IIII
+WITH lines AS (
+	SELECT unnest(string_split(rtrim(content, chr(10)), chr(10))) AS line FROM read_text('__TEST_DIR__/redacted.jsonl')
+)
+SELECT bool_and(json_valid(line)),
+       count(*) FILTER (WHERE line->>'type' = 'query' AND line->>'format' = 'duckdb-flow-v0'),
+       count(*) FILTER (WHERE json_exists(line, '$.query')),
+       (SELECT NOT contains(content, 'alert(1)') FROM read_text('__TEST_DIR__/redacted.jsonl'))
+FROM lines;
+----
+true	1	0	true
+
+statement ok
+CALL query_flow_export_jsonl('__TEST_DIR__/with_sql.jsonl', getvariable('qid'), include_sql := true);
+
+query II
+SELECT contains(content, 'alert(1)'),
+       json_exists(split_part(content, chr(10), 1), '$.plans[0].nodes[0].details')
+FROM read_text('__TEST_DIR__/with_sql.jsonl');
+----
+true	true
+
+# HTML export embeds identical JSONL trace with '<' escaped
+statement ok
+CALL query_flow_export_html('__TEST_DIR__/with_sql.html', getvariable('qid'), include_sql := true);
+
+query IIII
+WITH html AS (
+	SELECT content,
+	       split_part(split_part(content, '<script type="application/x-ndjson" id="query-flow-trace">' || chr(10), 2), '</script>', 1) AS raw_trace
+	FROM read_text('__TEST_DIR__/with_sql.html')
+)
+SELECT starts_with(content, '<!DOCTYPE html>') AND ends_with(content, '</html>' || chr(10)),
+       NOT contains(raw_trace, '<'),
+       (length(content) - length(replace(content, '</script>', ''))) // length('</script>') = 2,
+       replace(raw_trace, '\u003c', '<') = (SELECT content FROM read_text('__TEST_DIR__/with_sql.jsonl'))
+FROM html;
+----
+true	true	true	true
+
+# flow_html profiler format: EXPLAIN error, EXPLAIN ANALYZE, and PRAGMA enable_profiling
+statement error
+EXPLAIN (FORMAT flow_html) SELECT 42;
+----
+The flow_html format replays a query that ran
+
+query II
+EXPLAIN ANALYZE (FORMAT flow_html) SELECT g, count(*) FROM t GROUP BY g;
+----
+analyzed_plan	<REGEX>:<!DOCTYPE html>[\s\S]*<script type="application/x-ndjson" id="query-flow-trace">\n\{"type":"query","format":"duckdb-flow-v0"[^\n]*"mode":"tap","status":"RUNNING"[\s\S]*</html>\s*
+
+statement ok
+SET query_flow_mode = 'off';
+
+statement error
+EXPLAIN ANALYZE (FORMAT flow_html) SELECT g, count(*) FROM t GROUP BY g;
+----
+the query is not observed
+
+statement ok
+PRAGMA enable_profiling = 'flow_html';
+
+statement error
+SET profiling_renderer_settings = MAP {'include_sql': 'maybe'};
+----
+include_sql of the flow_html format must be a boolean
+
+statement ok
+SET profiling_renderer_settings = MAP {'include_sql': true};
+
+statement ok
+PRAGMA profiling_output = '__TEST_DIR__/profile.flow_html';
+
+query I
+SELECT count(*) FROM t WHERE g = 3;
+----
+500
+
+statement ok
+PRAGMA disable_profiling;
+
+query III
+SELECT starts_with(content, '<!DOCTYPE html>'),
+       contains(content, '"status":"SUCCEEDED"'),
+       contains(content, 'SELECT count(*) FROM t WHERE g = 3')
+FROM read_text('__TEST_DIR__/profile.flow_html');
+----
+true	true	true
+
+# Respects enable_external_access = false
+statement ok
+SET enable_external_access = false;
+
+statement error
+CALL query_flow_export_html('/query_flow_denied/denied.html');
+----
+disabled by configuration

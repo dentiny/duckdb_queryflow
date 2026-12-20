@@ -1,7 +1,7 @@
 #include "flow_stage.hpp"
 
+#include "duckdb/common/insertion_order_preserving_map.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/unordered_map.hpp"
 
 namespace duckdb {
 
@@ -71,12 +71,10 @@ string OperatorName(const FlowPlanNode &node) {
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 		return "Copy";
 	default:
-		// The display name tells scans apart, e.g. SEQ_SCAN or READ_PARQUET
 		return node.operator_name;
 	}
 }
 
-//! Operators that consume all of their input before producing any output, so a pipeline ends in them
 bool IsBlocking(LogicalOperatorType type) {
 	switch (type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
@@ -99,12 +97,10 @@ bool IsBlocking(LogicalOperatorType type) {
 	}
 }
 
-//! Side of the join consuming the edge, NONE if its consumer is not a join
 FlowJoinSide JoinSideOf(const FlowPlan &plan, const FlowPlanEdge &edge) {
 	if (edge.join_side != FlowJoinSide::NONE) {
 		return edge.join_side;
 	}
-	// EXCEPT and INTERSECT are planned into a join that builds their right input
 	auto consumer_type = plan.nodes[edge.consumer_node_id].operator_type;
 	if ((consumer_type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	     consumer_type == LogicalOperatorType::LOGICAL_INTERSECT) &&
@@ -129,11 +125,7 @@ public:
 		}
 	}
 
-	//! Label of a thread attributed to the edge. Every edge of a pipeline gets the same label, whichever tap of the
-	//! pipeline the thread passed last
 	string Label(idx_t edge_id) const {
-		// Down from the edge to the source of its pipeline, then up to the operator the pipeline sinks into. A probed
-		// join names the pipeline unless it sinks into a join build, the one closest to the source if there are several
 		auto source = FindSource(plan.edges[edge_id].producer_node_id);
 		auto probed_join = source.probed_join;
 		idx_t current_edge_id = edge_id;
@@ -156,7 +148,6 @@ public:
 			}
 			current_edge_id = parent_edge_ids[consumer].GetIndex();
 		}
-		// The pipeline produces the query result, so it is labelled by what it reads from
 		if (probed_join.IsValid()) {
 			return FormatLabel(probed_join.GetIndex(), FlowStagePhase::PROBE);
 		}
@@ -166,13 +157,10 @@ public:
 private:
 	struct PipelineSource {
 		idx_t node_id;
-		//! SCAN for an operator without inputs, EMIT for one emitting what it gathered from a previous pipeline
 		FlowStagePhase phase;
-		//! Join the pipeline probes that is closest to the source, invalid if it probes none
 		optional_idx probed_join;
 	};
 
-	//! Down from the node to the operator its pipeline reads from
 	PipelineSource FindSource(idx_t node_id) const {
 		optional_idx probed_join;
 		while (true) {
@@ -198,7 +186,6 @@ private:
 					next = child_edge.producer_node_id;
 				}
 			}
-			// E.g. a UNION, whose inputs each run in a pipeline of their own
 			if (!next.IsValid()) {
 				return {node_id, FlowStagePhase::EMIT, probed_join};
 			}
@@ -206,11 +193,9 @@ private:
 		}
 	}
 
-	//! Whether the consumer of the edge ends the pipeline of the edge, which is not a join input
 	bool SinksInput(const FlowPlanEdge &edge) const {
 		auto consumer_type = plan.nodes[edge.consumer_node_id].operator_type;
 		if (consumer_type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			// The CTE materializes its first input, and passes the result of its second input on
 			return edge.child_index.IsValid() && edge.child_index.GetIndex() == 0;
 		}
 		return IsBlocking(consumer_type);
@@ -221,9 +206,7 @@ private:
 	}
 
 	const FlowPlan &plan;
-	//! Child edges of every node, by node id
 	vector<vector<idx_t>> child_edge_ids;
-	//! Edge from every node into its parent, by node id, invalid for the root
 	vector<optional_idx> parent_edge_ids;
 };
 
@@ -244,34 +227,22 @@ string FlowStage::Classify(optional_ptr<const FlowPlan> plan, const FlowFrame &f
 		stage = PLANNING;
 	} else {
 		FlowStageClassifier classifier(*plan);
-		// Labels in the order their first thread appears, so that ties go to the thread that joined the query first
-		vector<pair<string, idx_t>> label_counts;
+		InsertionOrderPreservingMap<idx_t> label_counts;
 		for (auto &thread : frame.threads) {
 			if (!thread.running || !thread.active_edge_id.IsValid() ||
 			    thread.active_edge_id.GetIndex() >= plan->edges.size()) {
 				continue;
 			}
-			auto label = classifier.Label(thread.active_edge_id.GetIndex());
-			bool found = false;
-			for (auto &entry : label_counts) {
-				if (entry.first == label) {
-					entry.second++;
-					found = true;
-					break;
-				}
-			}
-			if (!found) {
-				label_counts.emplace_back(std::move(label), 1);
-			}
+			label_counts[classifier.Label(thread.active_edge_id.GetIndex())]++;
 		}
 		if (!label_counts.empty()) {
-			idx_t best = 0;
-			for (idx_t i = 1; i < label_counts.size(); i++) {
-				if (label_counts[i].second > label_counts[best].second) {
-					best = i;
+			idx_t best_count = 0;
+			for (auto &entry : label_counts) {
+				if (entry.second > best_count) {
+					best_count = entry.second;
+					stage = entry.first;
 				}
 			}
-			stage = label_counts[best].first;
 		} else {
 			stage = frame.running_thread_count > 0 ? EXECUTING : IDLE;
 		}
