@@ -102,7 +102,7 @@ unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBi
                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 8;
+	constexpr idx_t COLUMN_COUNT = 9;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -122,6 +122,8 @@ unique_ptr<FunctionData> FlowHistoryBind(ClientContext &context, TableFunctionBi
 	return_types.emplace_back(LogicalType::UBIGINT);
 	names.emplace_back("duration_ms");
 	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("sample_ms");
+	return_types.emplace_back(LogicalType::UBIGINT);
 
 	return BindHistoryData(input);
 }
@@ -139,6 +141,7 @@ void FlowHistoryFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 		output.data[5].Append(record.error.empty() ? Value(LogicalType::VARCHAR) : Value(record.error));
 		output.data[6].Append(Value::UBIGINT(record.statement_count));
 		output.data[7].Append(Value::DOUBLE(static_cast<double>(record.end_ns - record.start_ns) / 1e6));
+		output.data[8].Append(Value::UBIGINT(record.sample_ms));
 		state.record_offset++;
 		count++;
 	}

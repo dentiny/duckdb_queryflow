@@ -21,8 +21,10 @@ set(EXTENSION_SOURCES
     src/flow_chunk_bytes.cpp
     src/flow_client_state.cpp
     src/flow_config.cpp
+    src/flow_export_function.cpp
     src/flow_history.cpp
     src/flow_history_function.cpp
+    src/flow_jsonl_writer.cpp
     src/flow_optimizer.cpp
     src/flow_plan.cpp
     src/flow_progress_display.cpp
