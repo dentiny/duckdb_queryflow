@@ -31,7 +31,9 @@ add_custom_command(
 
 add_custom_target(${TARGET_NAME}_frontend DEPENDS ${FLOW_HTML_TEMPLATE_INC})
 
-include_directories(src/include ${GENERATED_DIR})
+# The live dashboard serves HTTP with the cpp-httplib DuckDB bundles
+include_directories(src/include ${GENERATED_DIR}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party/httplib)
 
 set(EXTENSION_SOURCES
     src/duckdb_query_flow_extension.cpp
@@ -47,7 +49,8 @@ set(EXTENSION_SOURCES
     src/flow_sampler.cpp
     src/flow_stage.cpp
     src/flow_tap.cpp
-    src/flow_thread_tracker.cpp)
+    src/flow_thread_tracker.cpp
+    src/flow_ui.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

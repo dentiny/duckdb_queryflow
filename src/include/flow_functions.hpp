@@ -17,6 +17,7 @@ class ExtensionLoader;
 //! - query_flow_progress_lines(): replays the progress line of every frame of the queries in the history
 //! - query_flow_export_jsonl(), query_flow_export_html(): write queries from the history to a file, see FlowJsonlWriter
 //!   and FlowHtmlExporter
+//! - start_query_flow_ui(), stop_query_flow_ui(): start and stop the live dashboard of the database, see FlowUi
 void RegisterFlowFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore> history,
                            shared_ptr<FlowSampler> sampler);
 

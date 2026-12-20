@@ -299,10 +299,49 @@ The page leaves out the SQL unless `include_sql` is set in the renderer settings
 SET profiling_renderer_settings = MAP {'include_sql': true};
 ```
 
+### Live dashboard
+`start_query_flow_ui(port := 4214, include_sql := false)` serves the queries of the database over HTTP on
+`127.0.0.1` only, and returns its `url` and `port`. Port 0 picks a free port. A database runs at most one server, so
+starting a second one fails until `stop_query_flow_ui()` stops it; that returns whether a server was running. The
+server also stops when the database closes.
+```sql
+CALL start_query_flow_ui();
+-- http://127.0.0.1:4214/
+CALL stop_query_flow_ui();
+```
+
+It serves:
+- `GET /`: the page of `query_flow_export_html()` over the history.
+- `GET /api/queries`: a JSON array of the observed queries still running, newest first, then those of the history,
+  newest first. Each has its `query_id`, `connection_id`, `query_hash`, `mode`, `status`, `duration_ms`,
+  `frame_count` and `stage`, and its `query` with `include_sql`.
+- `GET /api/queries/:id`: the trace of one query in the `duckdb-flow-v0` JSON Lines of `query_flow_export_jsonl()`.
+  A query still running is `RUNNING`, with the frames sampled so far.
+- `POST /api/queries/:id/cancel`: interrupts a running query, which ends `CANCELLED`. It answers 202, 409 if the
+  query already ended, and 404 if it is unknown.
+- `GET /api/events`: a stream of server-sent events, checked every 100 ms, for the queries the sampler observes:
+  - `query`, when a query is first seen or plans a new statement: its `query` line of the trace.
+  - `frame`, when a frame is sampled: its `frame` line of the trace. A slow client skips to the latest frame.
+  - `end`, once a query ends: its `query_id`, `status`, `duration_ms` and `frame_count`, and its `error` with
+    `include_sql`.
+
+  A client that reconnects is announced the running queries again. At most 8 streams are open at once, and further
+  ones are answered 503.
+
+`include_sql` hides the same as in the export. As other sites can make the browser send requests to the loopback,
+the server answers 403 unless the `Host` header names it as `127.0.0.1` or `localhost` with its port, and unless the
+`Origin` header, if any, is the server itself. The page is served with a Content Security Policy that allows no
+network access but the server itself.
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh
 make test
+```
+
+The endpoints of the live dashboard are tested with curl against a shell built with the extension:
+```sh
+test/http/query_flow_ui.sh build/release/duckdb
 ```
 
 ### Installing the deployed binaries
