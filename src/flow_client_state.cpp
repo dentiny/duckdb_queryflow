@@ -170,9 +170,10 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 		auto frame = CaptureClosingFrame(context, *record, *thread_tracker);
 		frame.stage = FlowStage::FINISHED;
 		record->frames.push_back(std::move(frame));
+		auto config = FlowConfig::Get(context);
+		FlowHistoryStore::Fit(*record, config.max_memory);
 		auto finished = shared_ptr<const FlowQueryRecord>(std::move(record));
-		auto max_history = NumericCast<idx_t>(FlowConfig::Get(context).max_history);
-		history->Push(finished, max_history);
+		history->Push(finished, NumericCast<idx_t>(config.max_history), config.max_memory);
 		if (!page_path.empty()) {
 			FlowHtmlExporter::WriteFile(context, page_path, vector<shared_ptr<const FlowQueryRecord>> {finished},
 			                            profile_page_include_sql);

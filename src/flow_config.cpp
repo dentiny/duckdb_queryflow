@@ -72,6 +72,11 @@ void SetMaxHistory(ClientContext &context, SetScope scope, Value &parameter) {
 	ValidateMinOption(parameter, FlowConfig::MAX_HISTORY_OPTION, FlowConfig::MIN_MAX_HISTORY);
 }
 
+void SetMaxMemory(ClientContext &context, SetScope scope, Value &parameter) {
+	ThrowIfNull(parameter, FlowConfig::MAX_MEMORY_OPTION);
+	FlowConfig::ParseMaxMemory(parameter.GetValue<string>());
+}
+
 ExtensionOption GlobalOnlyOption(string description, LogicalType type, set_option_callback_t set_function,
                                  Value default_value) {
 	ExtensionOption option(std::move(description), std::move(type), set_function, std::move(default_value),
@@ -98,6 +103,24 @@ void FlowConfig::Register(DBConfig &config) {
 	config.AddExtensionOption(MAX_HISTORY_OPTION,
 	                          GlobalOnlyOption("Maximum number of queries kept in the in-memory query flow history",
 	                                           LogicalType::BIGINT, SetMaxHistory, Value::BIGINT(DEFAULT_MAX_HISTORY)));
+	config.AddExtensionOption(MAX_MEMORY_OPTION,
+	                          GlobalOnlyOption("Maximum memory of the in-memory query flow history, e.g. '64MiB'",
+	                                           LogicalType::VARCHAR, SetMaxMemory, Value(DEFAULT_MAX_MEMORY)));
+}
+
+FlowConfig::FlowConfig() : max_memory(ParseMaxMemory(DEFAULT_MAX_MEMORY)) {
+}
+
+idx_t FlowConfig::ParseMaxMemory(const string &value) {
+	idx_t bytes;
+	auto error = StringUtil::TryParseFormattedBytes(value, bytes);
+	if (!error.empty()) {
+		throw InvalidInputException("Invalid value '%s' for %s: %s", value, MAX_MEMORY_OPTION, error);
+	}
+	if (bytes == 0) {
+		throw InvalidInputException("%s must be greater than 0", MAX_MEMORY_OPTION);
+	}
+	return bytes;
 }
 
 FlowConfig FlowConfig::Get(const ClientContext &context) {
@@ -108,6 +131,10 @@ FlowConfig FlowConfig::Get(const ClientContext &context) {
 	}
 	context.TryGetCurrentSetting(SAMPLE_MS_OPTION, result.sample_ms);
 	context.TryGetCurrentSetting(MAX_HISTORY_OPTION, result.max_history);
+	Value max_memory;
+	if (context.TryGetCurrentSetting(MAX_MEMORY_OPTION, max_memory) && !max_memory.IsNull()) {
+		result.max_memory = ParseMaxMemory(max_memory.GetValue<string>());
+	}
 	context.TryGetCurrentSetting(TRACK_BYTES_OPTION, result.track_bytes);
 	context.TryGetCurrentSetting(PROGRESS_BAR_OPTION, result.progress_bar);
 	return result;

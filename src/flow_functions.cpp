@@ -11,6 +11,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -91,6 +92,7 @@ unique_ptr<FunctionData> StatusBind(ClientContext &context, TableFunctionBindInp
 	            {"enabled", LogicalType::BOOLEAN},
 	            {"sample_ms", LogicalType::BIGINT},
 	            {"max_history", LogicalType::BIGINT},
+	            {"max_memory", LogicalType::VARCHAR},
 	            {"track_bytes", LogicalType::BOOLEAN},
 	            {"progress_bar", LogicalType::BOOLEAN}});
 	return nullptr;
@@ -111,8 +113,9 @@ void StatusFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 	output.data[1].Append(Value::BOOLEAN(config.Enabled()));
 	output.data[2].Append(Value::BIGINT(config.sample_ms));
 	output.data[3].Append(Value::BIGINT(config.max_history));
-	output.data[4].Append(Value::BOOLEAN(config.track_bytes));
-	output.data[5].Append(Value::BOOLEAN(config.progress_bar));
+	output.data[4].Append(Value(StringUtil::BytesToHumanReadableString(config.max_memory)));
+	output.data[5].Append(Value::BOOLEAN(config.track_bytes));
+	output.data[6].Append(Value::BOOLEAN(config.progress_bar));
 }
 
 //===--------------------------------------------------------------------===//
@@ -234,7 +237,8 @@ unique_ptr<FunctionData> HistoryBind(ClientContext &context, TableFunctionBindIn
 	            {"error", LogicalType::VARCHAR},
 	            {"statement_count", LogicalType::UBIGINT},
 	            {"duration_ms", LogicalType::DOUBLE},
-	            {"sample_ms", LogicalType::UBIGINT}});
+	            {"sample_ms", LogicalType::UBIGINT},
+	            {"memory_bytes", LogicalType::UBIGINT}});
 	return BindHistoryData(input);
 }
 
@@ -252,6 +256,7 @@ void HistoryFunction(ClientContext &context, TableFunctionInput &data_p, DataChu
 		output.data[6].Append(Value::UBIGINT(record.statement_count));
 		output.data[7].Append(Value::DOUBLE(record.DurationMs()));
 		output.data[8].Append(Value::UBIGINT(record.sample_ms));
+		output.data[9].Append(Value::UBIGINT(record.MemoryUsage()));
 		count++;
 	}
 }

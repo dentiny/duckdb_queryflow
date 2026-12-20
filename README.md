@@ -43,6 +43,7 @@ To run the extension code, simply start the shell with `./build/release/duckdb`.
 | `query_flow_mode` | session or global | `off` | `off`, `observe` (lifecycle hooks and live metrics, plan untouched) or `tap` (`observe` plus per-edge plan taps) |
 | `query_flow_sample_ms` | global | `100` | Sampling interval in milliseconds, at least `10` |
 | `query_flow_max_history` | global | `64` | Number of queries kept in the history, at least `1` |
+| `query_flow_max_memory` | global | `64MiB` | Memory the history may take, a size such as `512KB` or `1GiB` |
 | `query_flow_track_bytes` | session or global | `false` | Whether taps also count the bytes flowing along each edge |
 | `query_flow_progress_bar` | session or global | `true` | Whether observed queries print the [progress line](#progress-lines) instead of the progress bar |
 
@@ -50,20 +51,26 @@ To run the extension code, simply start the shell with `./build/release/duckdb`.
 ```
 D SET query_flow_mode = 'observe';
 D SELECT * FROM query_flow_status();
-┌─────────┬─────────┬───────────┬─────────────┬─────────────┬──────────────┐
-│  mode   │ enabled │ sample_ms │ max_history │ track_bytes │ progress_bar │
-│ varchar │ boolean │   int64   │    int64    │   boolean   │   boolean    │
-├─────────┼─────────┼───────────┼─────────────┼─────────────┼──────────────┤
-│ observe │ true    │       100 │          64 │ false       │ true         │
-└─────────┴─────────┴───────────┴─────────────┴─────────────┴──────────────┘
+┌─────────┬─────────┬───────────┬─────────────┬────────────┬─────────────┬──────────────┐
+│  mode   │ enabled │ sample_ms │ max_history │ max_memory │ track_bytes │ progress_bar │
+│ varchar │ boolean │   int64   │    int64    │  varchar   │   boolean   │   boolean    │
+├─────────┼─────────┼───────────┼─────────────┼────────────┼─────────────┼──────────────┤
+│ observe │ true    │       100 │          64 │ 64.0 MiB   │ false       │ true         │
+└─────────┴─────────┴───────────┴─────────────┴────────────┴─────────────┴──────────────┘
 ```
 
 ### Query history
 While `query_flow_mode` is not `off`, every query of the connection is recorded when it ends. `query_flow_history()`
 lists the retained queries of all connections, oldest first: `query_id`, `connection_id`, `status` (`SUCCEEDED`,
-`FAILED` or `CANCELLED`), `mode`, `query`, `error`, `statement_count`, `duration_ms` and `sample_ms`, the interval
-between its frames (see [Frames](#frames)).
-The history is kept in memory only and holds at most `query_flow_max_history` queries.
+`FAILED` or `CANCELLED`), `mode`, `query`, `error`, `statement_count`, `duration_ms`, `sample_ms`, the interval
+between its frames (see [Frames](#frames)), and `memory_bytes`, the memory it takes as estimated from its frames and
+plans.
+
+The history is kept in memory only, and bounded by both `query_flow_max_history` queries and `query_flow_max_memory`.
+The oldest queries are evicted first, but the newest one is always kept. A query that does not fit in
+`query_flow_max_memory` on its own has its frames thinned out until it does: every other frame is dropped, which
+doubles its `sample_ms`, and its baseline and final frames are kept. Queries still running are not counted, their
+frames are bounded as described in [Frames](#frames).
 ```sql
 SET query_flow_mode = 'observe';
 SELECT sum(range) FROM range(100000000);

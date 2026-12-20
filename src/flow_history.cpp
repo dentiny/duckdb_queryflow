@@ -28,7 +28,57 @@ void CaptureDatabaseGauges(ClientContext &context, FlowFrame &frame) {
 	frame.temp_storage_used_bytes = buffer_manager.GetUsedSwap();
 }
 
+//! Heap memory of a frame, beyond the FlowFrame itself
+idx_t FrameMemory(const FlowFrame &frame) {
+	return frame.stage.size() + frame.threads.capacity() * sizeof(FlowThreadFrame) +
+	       frame.edges.capacity() * sizeof(FlowEdgeFrame);
+}
+
+idx_t PlanMemory(const FlowPlan &plan) {
+	idx_t memory = sizeof(FlowPlan) + plan.nodes.capacity() * sizeof(FlowPlanNode) +
+	               plan.edges.capacity() * sizeof(FlowPlanEdge) + plan.tapped_edge_ids.capacity() * sizeof(idx_t);
+	for (auto &node : plan.nodes) {
+		memory += node.operator_name.size();
+		for (auto &detail : node.details) {
+			// The map keeps each entry in a vector and its key in an index
+			memory += sizeof(detail) + sizeof(string) + 2 * detail.first.size() + detail.second.size();
+		}
+	}
+	for (auto &edge : plan.edges) {
+		if (edge.counters) {
+			memory += sizeof(FlowEdgeCounters);
+		}
+	}
+	return memory;
+}
+
+//! Keeps the baseline frame, every other frame after it, and the final frame
+void ThinFrames(FlowQueryRecord &record) {
+	auto &frames = record.frames;
+	D_ASSERT(frames.size() > 2);
+	idx_t kept = 1;
+	for (idx_t i = 2; i + 1 < frames.size(); i += 2) {
+		frames[kept++] = std::move(frames[i]);
+	}
+	frames[kept++] = std::move(frames.back());
+	frames.resize(kept);
+	frames.shrink_to_fit();
+	record.sample_ms *= 2;
+}
+
 } // namespace
+
+idx_t FlowQueryRecord::MemoryUsage() const {
+	idx_t memory = sizeof(FlowQueryRecord) + query.size() + error.size() + frames.capacity() * sizeof(FlowFrame) +
+	               plans.capacity() * sizeof(shared_ptr<const FlowPlan>);
+	for (auto &frame : frames) {
+		memory += FrameMemory(frame);
+	}
+	for (auto &plan : plans) {
+		memory += PlanMemory(*plan);
+	}
+	return memory;
+}
 
 FlowFrame FlowSnapshotCollector::Capture(ClientContext &context, const TimePoint &query_start) {
 	FlowFrame frame;
@@ -73,18 +123,33 @@ string FlowQueryStatusToString(FlowQueryStatus status) {
 	throw InternalException("Unknown FlowQueryStatus");
 }
 
-void FlowHistoryStore::Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history) {
+void FlowHistoryStore::Fit(FlowQueryRecord &record, idx_t max_memory) {
+	record.frames.shrink_to_fit();
+	while (record.frames.size() > 2 && record.MemoryUsage() > max_memory) {
+		ThinFrames(record);
+	}
+}
+
+void FlowHistoryStore::Push(shared_ptr<const FlowQueryRecord> record, idx_t max_history, idx_t max_memory) {
 	D_ASSERT(max_history > 0);
+	auto record_memory = record->MemoryUsage();
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	records.push_back(std::move(record));
-	while (records.size() > max_history) {
+	records.push_back(Entry {std::move(record), record_memory});
+	memory_usage += record_memory;
+	while (records.size() > max_history || (records.size() > 1 && memory_usage > max_memory)) {
+		memory_usage -= records.front().memory_usage;
 		records.pop_front();
 	}
 }
 
 vector<shared_ptr<const FlowQueryRecord>> FlowHistoryStore::Snapshot() const {
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	return vector<shared_ptr<const FlowQueryRecord>>(records.begin(), records.end());
+	vector<shared_ptr<const FlowQueryRecord>> result;
+	result.reserve(records.size());
+	for (auto &entry : records) {
+		result.push_back(entry.record);
+	}
+	return result;
 }
 
 } // namespace duckdb
