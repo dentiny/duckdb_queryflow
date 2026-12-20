@@ -256,6 +256,21 @@ CALL query_flow_export_jsonl('trace.jsonl', 42);
 SELECT line->>'type', line->>'stage' FROM read_json_objects('trace.jsonl') t(line);
 ```
 
+`query_flow_export_html(path, [query_id], include_sql := false)` writes the same trace into a standalone page that
+replays it offline, and returns the `query_count` and `byte_count` it wrote. The page needs no server nor network:
+- The plan is drawn as a DAG whose edges widen with their throughput, in bytes per second when bytes are tracked and
+  rows per second otherwise, on a log scale. Build sides of joins and edges without a tap are told apart.
+- The operator named by the current stage is highlighted, with the number of threads running in it.
+- Play, pause, the speed and the slider move through the frames, as do space and the arrow keys. The side panel shows
+  the frame, and the counters and ratios of the operator clicked.
+- With several queries, a selector picks the one to replay.
+
+The page embeds the trace as JSON Lines with `<` written `\u003c`, so the SQL or an error never ends the script
+holding it, and renders the trace as text only.
+```sql
+CALL query_flow_export_html('flow.html', 42, include_sql := true);
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh
