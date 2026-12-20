@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DuckDB Query Flow</title>
+<style>
+{{STYLE}}</style>
+</head>
+<body>
+<header>
+	<h1>DuckDB Query Flow</h1>
+	<select id="query" title="Query" hidden></select>
+	<span id="chips"></span>
+</header>
+<pre id="sql" hidden></pre>
+<div id="error" hidden></div>
+<main>
+	<div id="dag"></div>
+	<aside>
+		<h2>Frame</h2>
+		<dl id="frame"></dl>
+		<h2>Operator</h2>
+		<div id="operator"></div>
+		<h2>Legend</h2>
+		<div class="legend">
+			<svg width="28" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="#4fd1c5" stroke-width="6" stroke-linecap="round"/></svg>
+			<span>Edge width: throughput, on a log scale (bytes/s when bytes are tracked, rows/s otherwise)</span>
+			<svg width="28" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="#b794f4" stroke-width="3" stroke-linecap="round"/></svg>
+			<span>Build side of a join</span>
+			<svg width="28" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="#3a4a5c" stroke-width="2" stroke-dasharray="3 4"/></svg>
+			<span>Edge without a tap</span>
+			<svg width="28" height="14"><rect x="2" y="1" width="24" height="12" rx="3" fill="#2a2418" stroke="#f6ad55" stroke-width="2"/></svg>
+			<span>Operator named by the stage; the badge counts the threads running in it</span>
+			<svg width="28" height="12"><rect x="2" y="2" width="24" height="10" fill="#4fd1c5" fill-opacity=".35"/><line x1="2" y1="2" x2="26" y2="2" stroke="#4fd1c5" stroke-width="1.5"/></svg>
+			<span>Buffer pool in use</span>
+			<svg width="28" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="#fc8181" stroke-width="1.5"/></svg>
+			<span>Bytes spilled since the statement began</span>
+			<svg width="28" height="12"><rect x="2" y="2" width="24" height="10" fill="#63b3ed" fill-opacity=".35"/><line x1="2" y1="2" x2="26" y2="2" stroke="#63b3ed" stroke-width="1.5"/></svg>
+			<span>CPU cores spent on the query; the dashed line is its thread count</span>
+			<svg width="28" height="12"><rect x="2" y="2" width="8" height="10" fill="#4fd1c5" fill-opacity=".15"/><rect x="10" y="2" width="8" height="10" fill="#4fd1c5" fill-opacity=".55"/><rect x="18" y="2" width="8" height="10" fill="#4fd1c5"/></svg>
+			<span>CPU of a thread, from idle to a full core</span>
+			<svg width="28" height="12"><rect x="2.5" y="1.5" width="23" height="9" fill="#f6ad55" fill-opacity=".12" stroke="#f6ad55" stroke-dasharray="3 2"/></svg>
+			<span>Flatline: at most one thread busy for a while</span>
+			<svg width="28" height="12"><path d="M2,12 L12,2 M10,12 L20,2 M18,12 L28,2" stroke="#7d8b99" stroke-width="1"/></svg>
+			<span>Sampling gap: frames further apart than 1.5 sample periods, never interpolated</span>
+		</div>
+	</aside>
+</main>
+<section id="charts" hidden>
+	<div id="chart-labels">
+		<div class="chart-label" id="memory-label">
+			<b>Memory</b><span id="memory-value"></span><span id="spill-value"></span>
+		</div>
+		<div class="chart-label" id="cpu-label"><b>CPU</b><span id="cpu-value"></span></div>
+		<div class="chart-label" id="threads-label" title="A thread is busy when it spent at least half a core on the query">
+			<b>Threads</b><span id="threads-value"></span><span id="flatline-value" class="gap"></span>
+		</div>
+	</div>
+	<div id="plot"><canvas id="chart-canvas"></canvas><div id="cursor"></div></div>
+</section>
+<footer id="controls" hidden>
+	<button id="play" title="Play / pause (space)">&#9654;</button>
+	<select id="speed" title="Playback speed"></select>
+	<input id="slider" type="range" min="0" max="0" value="0" title="Frame (left / right arrows)">
+	<span id="time"></span>
+	<span id="stage"></span>
+</footer>
+<script type="application/x-ndjson" id="query-flow-trace">
+{{TRACE}}</script>
+<script>
+{{SCRIPT}}</script>
+</body>
+</html>
