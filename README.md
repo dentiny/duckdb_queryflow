@@ -3,6 +3,9 @@
 Watch a DuckDB query while it runs: the operator it is in, the rows flowing between operators, its threads, CPU and
 memory. A pure extension, with no patches to DuckDB.
 
+Inspired by [Giving a query a heart monitor](https://goosedb.org/blog/2026/query-heart-monitor), which shows why
+`EXPLAIN ANALYZE` totals hide what sampling a running query over time reveals.
+
 ![The live dashboard following a running four-way join on TPC-H SF10](docs/images/live-dashboard.png)
 
 ## Quick start
@@ -42,8 +45,16 @@ CALL query_flow_export_html('flow.html', 42);
 ```
 ![The replay of TPC-H Q9 on SF10, stopped while join #8 builds its hash table](docs/images/replay.png)
 
-Also available as JSON Lines (`query_flow_export_jsonl`) and as a profiling format
-(`EXPLAIN ANALYZE (FORMAT flow_html)`).
+Also available as JSON Lines (`query_flow_export_jsonl`).
+
+### DuckDB profiling output
+```sql
+PRAGMA enable_profiling = 'flow_html';
+PRAGMA profiling_output = 'report.flow_html';
+SELECT ...;  -- report.flow_html is the replay page above
+```
+No `query_flow_mode` needed: the profiled query is observed on its own. `EXPLAIN ANALYZE (FORMAT flow_html)` returns the
+same page.
 
 ## Architecture
 ```mermaid
