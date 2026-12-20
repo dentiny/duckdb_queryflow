@@ -109,6 +109,15 @@ unique_ptr<FlowFrame> FlowSampler::Latest(ClientContext &context) {
 	return make_uniq<FlowFrame>(entry->second.record->frames.back());
 }
 
+unique_ptr<FlowQueryRecord> FlowSampler::Snapshot(ClientContext &context) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto entry = queries.find(context);
+	if (entry == queries.end()) {
+		return nullptr;
+	}
+	return make_uniq<FlowQueryRecord>(*entry->second.record);
+}
+
 idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
 	return record.statement_count == 0 ? 0 : record.statement_count - 1;
 }

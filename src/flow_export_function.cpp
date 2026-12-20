@@ -164,11 +164,9 @@ void FlowExportHtmlFunction(ClientContext &context, TableFunctionInput &data_p, 
 	}
 	state.done = true;
 	auto records = SelectRecords(bind_data);
-	auto file = OpenExportFile(context, bind_data);
-	FlowHtmlExporter::Write(*file, records, bind_data.include_sql);
-	file->Close();
+	auto byte_count = FlowHtmlExporter::WriteFile(context, bind_data.path, records, bind_data.include_sql);
 	output.data[0].Append(Value::UBIGINT(records.size()));
-	output.data[1].Append(Value::UBIGINT(file->GetTotalWritten()));
+	output.data[1].Append(Value::UBIGINT(byte_count));
 }
 
 TableFunctionSet CreateExportFunctionSet(const char *name, table_function_t function, table_function_bind_t bind,

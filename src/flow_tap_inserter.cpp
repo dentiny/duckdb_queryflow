@@ -1,9 +1,12 @@
 #include "flow_tap_inserter.hpp"
 
+#include "flow_profiler_renderer.hpp"
 #include "flow_tap_operator.hpp"
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/planner/operator/logical_explain.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
 #include <algorithm>
@@ -13,10 +16,14 @@ namespace duckdb {
 namespace {
 
 //! Operators below which no edge is tapped
-bool LeavesSubtreeUntapped(LogicalOperatorType type) {
-	switch (type) {
-	// EXPLAIN renders the plan below it, which must not show the taps
-	case LogicalOperatorType::LOGICAL_EXPLAIN:
+bool LeavesSubtreeUntapped(const LogicalOperator &op) {
+	switch (op.type) {
+	// EXPLAIN renders the plan below it, which must not show the taps, unless it renders the flow of the run instead
+	case LogicalOperatorType::LOGICAL_EXPLAIN: {
+		auto &explain = op.Cast<LogicalExplain>();
+		return explain.explain_type != ExplainType::EXPLAIN_ANALYZE ||
+		       StringUtil::Lower(explain.format.format) != FlowProfilerRenderer::FORMAT_NAME;
+	}
 	// The plan below a PREPARE is kept and executed by later queries, which the counters do not belong to
 	case LogicalOperatorType::LOGICAL_PREPARE:
 	// DuckDB only reuses the pipelines of a recursion across iterations when it knows all their operators to be
@@ -31,6 +38,8 @@ bool LeavesSubtreeUntapped(LogicalOperatorType type) {
 //! Consumers whose inputs are never tapped
 bool LeavesInputsUntapped(LogicalOperatorType type) {
 	switch (type) {
+	// EXPLAIN ANALYZE discards the rows of the query it runs
+	case LogicalOperatorType::LOGICAL_EXPLAIN:
 	// Planned by looking at the operators of their inputs
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
@@ -96,7 +105,7 @@ public:
 	idx_t Visit(LogicalOperator &op, bool tappable_subtree) {
 		auto node_id = next_node_id++;
 		D_ASSERT(node_id < flow_plan.nodes.size() && flow_plan.nodes[node_id].operator_type == op.type);
-		tappable_subtree = tappable_subtree && !LeavesSubtreeUntapped(op.type);
+		tappable_subtree = tappable_subtree && !LeavesSubtreeUntapped(op);
 		if (tappable_subtree) {
 			MarkInspectedInputs(op);
 		}

@@ -56,6 +56,8 @@ public:
 	vector<FlowActiveQuery> Active() DUCKDB_EXCLUDES(lock);
 	//! A copy of the latest frame of the query of the context, null if it is not observed
 	unique_ptr<FlowFrame> Latest(ClientContext &context) DUCKDB_EXCLUDES(lock);
+	//! A copy of the record of the query of the context as sampled so far, null if it is not observed
+	unique_ptr<FlowQueryRecord> Snapshot(ClientContext &context) DUCKDB_EXCLUDES(lock);
 
 	static idx_t CurrentStatementIndex(const FlowQueryRecord &record);
 	//! Appends the tapped edges of the plan of the statement the frame was taken in, if that statement is optimized

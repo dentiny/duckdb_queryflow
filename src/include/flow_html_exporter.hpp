@@ -6,6 +6,7 @@
 
 namespace duckdb {
 
+class ClientContext;
 class WriteStream;
 
 //! Writes a self-contained HTML page replaying the traces of finished queries. The page embeds the duckdb-flow-v0
@@ -17,6 +18,10 @@ public:
 	static constexpr const char *TRACE_ELEMENT_ID = "query-flow-trace";
 
 	static void Write(WriteStream &out, const vector<shared_ptr<const FlowQueryRecord>> &records, bool include_sql);
+	//! Writes the page to the file at path in the file system of the context, replacing the file if it exists.
+	//! Returns the number of bytes written
+	static idx_t WriteFile(ClientContext &context, const string &path,
+	                       const vector<shared_ptr<const FlowQueryRecord>> &records, bool include_sql);
 };
 
 //! The page around the trace lines, see flow_html_template.cpp

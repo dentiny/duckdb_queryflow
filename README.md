@@ -276,6 +276,29 @@ holding it, and renders the trace as text only.
 CALL query_flow_export_html('flow.html', 42, include_sql := true);
 ```
 
+### Profiling
+The extension adds the `flow_html` format to DuckDB's profiling, which renders the profile of a query as the page of
+`query_flow_export_html()`. A query profiled in this format is observed in `tap` mode even if `query_flow_mode` is
+`off`, and its page is saved to `profiling_output`, whose extension DuckDB requires to be `.flow_html` (or `.txt`):
+```sql
+PRAGMA enable_profiling = 'flow_html';
+PRAGMA profiling_output = 'report.flow_html';
+SELECT ...;
+```
+DuckDB renders the profile before the query ends, so the page is first written from the query as observed so far,
+then written again with the finished query once it ends. Without `profiling_output`, the profile is printed as a hint
+to set it rather than as the page.
+
+`EXPLAIN ANALYZE (FORMAT flow_html)` returns the page as its `analyzed_plan`, with the query still `RUNNING` since it
+is rendered while the query runs. The query must be observed, so `query_flow_mode` must be set unless profiling is
+enabled in the `flow_html` format; in `tap` mode, its plan is tapped like any other. `EXPLAIN` without `ANALYZE`
+runs nothing, so it has no page.
+
+The page leaves out the SQL unless `include_sql` is set in the renderer settings:
+```sql
+SET profiling_renderer_settings = MAP {'include_sql': true};
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh
