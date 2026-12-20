@@ -1,0 +1,86 @@
+# name: test/sql/query_flow_ui.test
+# description: Starting and stopping the live dashboard; its endpoints are tested by test/http/query_flow_ui.sh
+# group: [sql]
+
+require duckdb_query_flow
+
+# Nothing to stop before it starts
+query I
+CALL stop_query_flow_ui();
+----
+false
+
+# Argument validation
+statement error
+CALL start_query_flow_ui(port := -1);
+----
+port must be between 0 and 65535, got -1
+
+statement error
+CALL start_query_flow_ui(port := 65536);
+----
+port must be between 0 and 65535, got 65536
+
+statement error
+CALL start_query_flow_ui(port := NULL);
+----
+port cannot be NULL
+
+statement error
+CALL start_query_flow_ui(include_sql := NULL);
+----
+include_sql cannot be NULL
+
+# Port 0 listens on a free port of the loopback, which the URL names
+query II
+SELECT url = 'http://127.0.0.1:' || port || '/', port > 0 FROM start_query_flow_ui(port := 0);
+----
+true	true
+
+statement error
+CALL start_query_flow_ui(port := 0);
+----
+the UI is already running at http://127.0.0.1:
+
+query I
+CALL stop_query_flow_ui();
+----
+true
+
+query I
+CALL stop_query_flow_ui();
+----
+false
+
+# It starts again once stopped, with or without the SQL
+query II
+SELECT url LIKE 'http://127.0.0.1:%/', port > 0 FROM start_query_flow_ui(port := 0, include_sql := true);
+----
+true	true
+
+query I
+CALL stop_query_flow_ui();
+----
+true
+
+# Queries keep running with the dashboard up
+statement ok
+SET query_flow_mode = 'tap';
+
+statement ok
+CALL start_query_flow_ui(port := 0);
+
+query I
+SELECT count(*) FROM range(100000) r(i) WHERE i % 3 = 0;
+----
+33334
+
+query I
+SELECT count(*) > 0 FROM query_flow_history();
+----
+true
+
+query I
+CALL stop_query_flow_ui();
+----
+true

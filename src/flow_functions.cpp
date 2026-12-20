@@ -3,10 +3,12 @@
 #include "flow_config.hpp"
 #include "flow_export.hpp"
 #include "flow_progress.hpp"
+#include "flow_ui.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -702,6 +704,87 @@ void ExportHtmlFunction(ClientContext &context, TableFunctionInput &data_p, Data
 }
 
 //===--------------------------------------------------------------------===//
+// start_query_flow_ui() & stop_query_flow_ui()
+//===--------------------------------------------------------------------===//
+
+struct FlowUiFunctionInfo : public TableFunctionInfo {
+	explicit FlowUiFunctionInfo(shared_ptr<FlowUi> ui_p) : ui(std::move(ui_p)) {
+	}
+
+	shared_ptr<FlowUi> ui;
+};
+
+struct FlowUiBindData : public TableFunctionData {
+	shared_ptr<FlowUi> ui;
+	int port = FlowUi::DEFAULT_PORT;
+	bool include_sql = false;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<FlowUiBindData>(*this);
+	}
+	bool Equals(const FunctionData &other) const override {
+		auto &o = other.Cast<FlowUiBindData>();
+		return ui == o.ui && port == o.port && include_sql == o.include_sql;
+	}
+};
+
+unique_ptr<FunctionData> StartUiBind(ClientContext &context, TableFunctionBindInput &input,
+                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+	AddColumns(names, return_types, {{"url", LogicalType::VARCHAR}, {"port", LogicalType::INTEGER}});
+	auto bind = make_uniq<FlowUiBindData>();
+	bind->ui = input.info->Cast<FlowUiFunctionInfo>().ui;
+	auto port = input.named_parameters.find("port");
+	if (port != input.named_parameters.end()) {
+		if (port->second.IsNull()) {
+			throw InvalidInputException("start_query_flow_ui: port cannot be NULL");
+		}
+		auto value = port->second.GetValue<int64_t>();
+		if (value < 0 || value > 65535) {
+			throw InvalidInputException("start_query_flow_ui: port must be between 0 and 65535, got %lld", value);
+		}
+		bind->port = NumericCast<int>(value);
+	}
+	auto include_sql = input.named_parameters.find("include_sql");
+	if (include_sql != input.named_parameters.end()) {
+		if (include_sql->second.IsNull()) {
+			throw InvalidInputException("start_query_flow_ui: include_sql cannot be NULL");
+		}
+		bind->include_sql = include_sql->second.GetValue<bool>();
+	}
+	return std::move(bind);
+}
+
+void StartUiFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<FlowUiBindData>();
+	auto &state = data_p.global_state->Cast<FlowOneShotState>();
+	if (state.done) {
+		return;
+	}
+	state.done = true;
+	auto port = bind_data.ui->Start(bind_data.port, bind_data.include_sql);
+	output.data[0].Append(Value(FlowUi::Url(port)));
+	output.data[1].Append(Value::INTEGER(port));
+}
+
+unique_ptr<FunctionData> StopUiBind(ClientContext &context, TableFunctionBindInput &input,
+                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
+	AddColumns(names, return_types, {{"stopped", LogicalType::BOOLEAN}});
+	auto bind = make_uniq<FlowUiBindData>();
+	bind->ui = input.info->Cast<FlowUiFunctionInfo>().ui;
+	return std::move(bind);
+}
+
+void StopUiFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<FlowUiBindData>();
+	auto &state = data_p.global_state->Cast<FlowOneShotState>();
+	if (state.done) {
+		return;
+	}
+	state.done = true;
+	output.data[0].Append(Value::BOOLEAN(bind_data.ui->Stop()));
+}
+
+//===--------------------------------------------------------------------===//
 // Registration helpers
 //===--------------------------------------------------------------------===//
 
@@ -745,7 +828,7 @@ void RegisterFlowFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore>
 	RegisterHistorySet(loader, "query_flow_edge_frames", EdgeFramesFunction, EdgeFramesBind, history_info);
 
 	TableFunction active_fn("query_flow_active", {}, ActiveFunction, ActiveBind, ActiveInit);
-	active_fn.function_info = make_shared_ptr<FlowFunctionInfo>(nullptr, std::move(sampler));
+	active_fn.function_info = make_shared_ptr<FlowFunctionInfo>(nullptr, sampler);
 	loader.RegisterFunction(active_fn);
 
 	ScalarFunctionSet sparkline("query_flow_sparkline");
@@ -767,6 +850,18 @@ void RegisterFlowFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore>
 
 	RegisterExportSet(loader, "query_flow_export_jsonl", ExportJsonlFunction, ExportJsonlBind, history);
 	RegisterExportSet(loader, "query_flow_export_html", ExportHtmlFunction, ExportHtmlBind, history);
+
+	auto ui_info = make_shared_ptr<FlowUiFunctionInfo>(make_shared_ptr<FlowUi>(history, sampler));
+	TableFunction start_ui("start_query_flow_ui", {}, StartUiFunction, StartUiBind, OneShotInit);
+	start_ui.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("port", LogicalType::BIGINT);
+		options.Add("include_sql", LogicalType::BOOLEAN);
+	});
+	start_ui.function_info = ui_info;
+	loader.RegisterFunction(start_ui);
+	TableFunction stop_ui("stop_query_flow_ui", {}, StopUiFunction, StopUiBind, OneShotInit);
+	stop_ui.function_info = ui_info;
+	loader.RegisterFunction(stop_ui);
 }
 
 } // namespace duckdb

@@ -24,6 +24,10 @@ public:
 
 	//! Writes the lines of a query, one at a time
 	void WriteQuery(const FlowQueryRecord &record);
+	//! Writes the "query" line of a query alone
+	void WriteHeader(const FlowQueryRecord &record);
+	//! Writes the "frame" line of one frame of a query alone
+	void WriteFrame(idx_t query_id, idx_t frame_index, const FlowFrame &frame);
 	idx_t LineCount() const {
 		return line_count;
 	}
@@ -34,8 +38,6 @@ public:
 	static string QueryHashString(const string &query);
 
 private:
-	void WriteHeader(const FlowQueryRecord &record);
-	void WriteFrame(const FlowQueryRecord &record, idx_t frame_index, const FlowFrame &frame);
 	void WriteLine(string json);
 
 	WriteStream &out;

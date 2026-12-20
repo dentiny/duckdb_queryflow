@@ -92,6 +92,7 @@ vector<FlowActiveQuery> FlowSampler::Active() {
 		active.statement_index = CurrentStatementIndex(record);
 		active.start_time = record.start_time;
 		active.frame_count = frames.size();
+		active.plan_count = record.plans.size();
 		active.latest_frame = frames.back();
 		if (frames.size() >= 2 && frames[frames.size() - 2].statement_index == frames.back().statement_index) {
 			active.previous_frame = make_uniq<FlowFrame>(frames[frames.size() - 2]);
@@ -117,6 +118,27 @@ unique_ptr<FlowQueryRecord> FlowSampler::Snapshot(ClientContext &context) {
 		return nullptr;
 	}
 	return make_uniq<FlowQueryRecord>(*entry->second.record);
+}
+
+unique_ptr<FlowQueryRecord> FlowSampler::Snapshot(idx_t query_id) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	for (auto &entry : queries) {
+		if (entry.second.record->query_id == query_id) {
+			return make_uniq<FlowQueryRecord>(*entry.second.record);
+		}
+	}
+	return nullptr;
+}
+
+bool FlowSampler::Interrupt(idx_t query_id) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	for (auto &entry : queries) {
+		if (entry.second.record->query_id == query_id) {
+			entry.first.get().Interrupt();
+			return true;
+		}
+	}
+	return false;
 }
 
 idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {

@@ -26,6 +26,8 @@ struct FlowActiveQuery {
 	TimePoint start_time;
 	//! Frames sampled so far, including the baseline frame
 	idx_t frame_count = 0;
+	//! Statements optimized so far, see FlowQueryRecord::plans
+	idx_t plan_count = 0;
 	FlowFrame latest_frame;
 	//! The frame before latest_frame if it was taken in the same statement, so that the counters of the two can be
 	//! differenced into rates
@@ -59,6 +61,11 @@ public:
 	unique_ptr<FlowFrame> Latest(ClientContext &context) DUCKDB_EXCLUDES(lock);
 	//! A copy of the record of the query of the context as sampled so far, null if it is not observed
 	unique_ptr<FlowQueryRecord> Snapshot(ClientContext &context) DUCKDB_EXCLUDES(lock);
+	//! A copy of the record of the observed query with that id as sampled so far, null if no such query is observed
+	unique_ptr<FlowQueryRecord> Snapshot(idx_t query_id) DUCKDB_EXCLUDES(lock);
+	//! Interrupts the observed query with that id, as ClientContext::Interrupt does. Returns false if no such query is
+	//! observed. A query that ends meanwhile is not affected: DuckDB clears the interruption when the next one begins
+	bool Interrupt(idx_t query_id) DUCKDB_EXCLUDES(lock);
 
 	static idx_t CurrentStatementIndex(const FlowQueryRecord &record);
 	//! Appends the tapped edges of the plan of the statement the frame was taken in, if that statement is optimized

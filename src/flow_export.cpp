@@ -52,7 +52,7 @@ string FlowJsonlWriter::QueryHashString(const string &query) {
 void FlowJsonlWriter::WriteQuery(const FlowQueryRecord &record) {
 	WriteHeader(record);
 	for (idx_t frame_index = 0; frame_index < record.frames.size(); frame_index++) {
-		WriteFrame(record, frame_index, record.frames[frame_index]);
+		WriteFrame(record.query_id, frame_index, record.frames[frame_index]);
 	}
 }
 
@@ -121,11 +121,11 @@ void FlowJsonlWriter::WriteHeader(const FlowQueryRecord &record) {
 	WriteLine(w.ToString(JSONWriteFlags::ALLOW_INVALID_UNICODE));
 }
 
-void FlowJsonlWriter::WriteFrame(const FlowQueryRecord &record, idx_t frame_index, const FlowFrame &frame) {
+void FlowJsonlWriter::WriteFrame(idx_t query_id, idx_t frame_index, const FlowFrame &frame) {
 	JSONWriter w;
 	auto obj = w.CreateObject();
 	obj.AddString("type", "frame");
-	AddId(w, obj, "query_id", record.query_id);
+	AddId(w, obj, "query_id", query_id);
 	obj.Add("frame_index", w.CreateUnsignedInteger(frame_index));
 	obj.Add("statement_index", w.CreateUnsignedInteger(frame.statement_index));
 	AddFiniteDouble(w, obj, "elapsed_ms", frame.elapsed_ms);
