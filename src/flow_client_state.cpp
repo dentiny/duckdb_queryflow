@@ -1,11 +1,13 @@
 #include "flow_client_state.hpp"
 
+#include "flow_progress_display.hpp"
 #include "flow_stage.hpp"
 #include "flow_tap_inserter.hpp"
 #include "time_utils.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
@@ -49,16 +51,38 @@ unique_ptr<FlowQueryRecord> FlowClientState::StopObserving(ClientContext &contex
 	return record;
 }
 
+void FlowClientState::InstallProgressDisplay(ClientContext &context) {
+	auto &client_config = ClientConfig::GetConfig(context);
+	replaced_display_create_func = client_config.display_create_func;
+	display_installed = true;
+	auto display_sampler = sampler;
+	client_config.display_create_func = [&context, display_sampler]() -> unique_ptr<ProgressBarDisplay> {
+		return make_uniq<FlowProgressDisplay>(context, display_sampler);
+	};
+}
+
+void FlowClientState::RestoreProgressDisplay(ClientContext &context) {
+	if (!display_installed) {
+		return;
+	}
+	ClientConfig::GetConfig(context).display_create_func = std::move(replaced_display_create_func);
+	replaced_display_create_func = nullptr;
+	display_installed = false;
+}
+
 void FlowClientState::QueryBegin(ClientContext &context) {
 	if (observed_context) {
 		StopObserving(*observed_context);
 	}
+	RestoreProgressDisplay(context);
 	// Observing a query must never fail it
+	bool progress_bar = false;
 	try {
 		auto config = FlowConfig::Get(context);
 		if (!config.Enabled()) {
 			return;
 		}
+		progress_bar = config.progress_bar;
 		auto record = make_uniq<FlowQueryRecord>();
 		if (context.transaction.HasActiveTransaction()) {
 			record->query_id = context.transaction.GetActiveQuery();
@@ -78,6 +102,15 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		observed_track_bytes = config.track_bytes;
 	} catch (...) { // NOLINT
 		thread_tracker->End();
+		return;
+	}
+	if (!progress_bar) {
+		return;
+	}
+	try {
+		InstallProgressDisplay(context);
+	} catch (...) { // NOLINT
+		RestoreProgressDisplay(context);
 	}
 }
 
@@ -93,6 +126,7 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	}
 	// QueryEnd also runs while a connection is being destroyed, so it must not throw
 	try {
+		RestoreProgressDisplay(context);
 		auto record = StopObserving(context);
 		if (!record) {
 			return;

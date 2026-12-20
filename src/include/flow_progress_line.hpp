@@ -66,7 +66,7 @@ struct FlowProgressLine {
 	static string Render(double percentage, double elapsed_ms, const FlowProgressWindow &window, idx_t thread_count,
 	                     idx_t width, bool color);
 	//! Columns the text takes in a terminal. Every code point counts as one column, which holds for the characters of
-	//! a progress line
+	//! a progress line, and ANSI escape sequences take none
 	static idx_t Width(const string &text);
 };
 

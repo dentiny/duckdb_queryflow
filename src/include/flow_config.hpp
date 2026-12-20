@@ -24,6 +24,7 @@ struct FlowConfig {
 	static constexpr const char *SAMPLE_MS_OPTION = "query_flow_sample_ms";
 	static constexpr const char *MAX_HISTORY_OPTION = "query_flow_max_history";
 	static constexpr const char *TRACK_BYTES_OPTION = "query_flow_track_bytes";
+	static constexpr const char *PROGRESS_BAR_OPTION = "query_flow_progress_bar";
 
 	static constexpr FlowMode DEFAULT_MODE = FlowMode::OFF;
 	//! Interval between two samples of a running query, in milliseconds
@@ -35,6 +36,9 @@ struct FlowConfig {
 	static constexpr int64_t MIN_MAX_HISTORY = 1;
 	//! Counting bytes takes a pass over every value going through a tap, so only rows and chunks are counted by default
 	static constexpr bool DEFAULT_TRACK_BYTES = false;
+	//! Observed queries replace the progress bar DuckDB prints, when it prints one, by the progress line, see
+	//! FlowProgressDisplay
+	static constexpr bool DEFAULT_PROGRESS_BAR = true;
 
 	FlowMode mode = DEFAULT_MODE;
 	//! Sampling interval in milliseconds, see DEFAULT_SAMPLE_MS
@@ -43,6 +47,8 @@ struct FlowConfig {
 	int64_t max_history = DEFAULT_MAX_HISTORY;
 	//! Whether taps also count the bytes flowing along their edges, see DEFAULT_TRACK_BYTES
 	bool track_bytes = DEFAULT_TRACK_BYTES;
+	//! Whether observed queries print the progress line, see DEFAULT_PROGRESS_BAR
+	bool progress_bar = DEFAULT_PROGRESS_BAR;
 
 	bool Enabled() const {
 		return mode != FlowMode::OFF;
