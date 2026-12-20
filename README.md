@@ -3,6 +3,9 @@
 Watch a DuckDB query while it runs: the operator it is in, the rows flowing between operators, its threads, CPU and
 memory. A pure extension, with no patches to DuckDB.
 
+Inspired by [Giving a query a heart monitor](https://goosedb.org/blog/2026/query-heart-monitor), which shows why
+`EXPLAIN ANALYZE` totals hide what sampling a running query over time reveals.
+
 ![The live dashboard following a running four-way join on TPC-H SF10](docs/images/live-dashboard.png)
 
 ## Quick start
