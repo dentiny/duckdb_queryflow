@@ -261,6 +261,26 @@ FROM html_trace_lines('__TEST_DIR__/all.html') WHERE line->>'type' = 'query' AND
 ----
 true
 
+# The charts of the page line the frames of a query up by time and by thread position: time never goes back, a
+# thread keeps its position and the threads only grow from frame to frame, and the bytes spilled only grow within a
+# statement
+query III
+WITH frames AS (
+	SELECT unnest(from_json(line, '{"query_id":"UBIGINT","frame_index":"UBIGINT","statement_index":"UBIGINT","elapsed_ms":"DOUBLE","spilled_bytes":"UBIGINT","threads":[{"os_thread_id":"UBIGINT"}]}'))
+	FROM html_trace_lines('__TEST_DIR__/all.html') WHERE line->>'type' = 'frame'
+), steps AS (
+	SELECT *, lag(elapsed_ms) OVER w AS last_elapsed_ms, lag(threads) OVER w AS last_threads,
+	       lag(spilled_bytes) OVER w AS last_spilled_bytes, lag(statement_index) OVER w AS last_statement_index
+	FROM frames WINDOW w AS (PARTITION BY query_id ORDER BY frame_index)
+)
+SELECT count(*) FILTER (WHERE len(threads) > 1) > 0,
+       count(*) FILTER (WHERE elapsed_ms < last_elapsed_ms OR len(threads) < len(last_threads)
+                        OR threads[1:len(last_threads)] IS DISTINCT FROM last_threads),
+       count(*) FILTER (WHERE statement_index = last_statement_index AND spilled_bytes < last_spilled_bytes)
+FROM steps WHERE last_elapsed_ms IS NOT NULL;
+----
+true	0	0
+
 # An existing file is overwritten
 statement ok
 CREATE TABLE overwritten AS FROM query_flow_export_html('__TEST_DIR__/all.html', getvariable('qid'));

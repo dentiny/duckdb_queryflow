@@ -30,6 +30,7 @@ R"QF(<!DOCTYPE html>
 	--build: #b794f4;
 	--stage: #f6ad55;
 	--bad: #fc8181;
+	--cpu: #63b3ed;
 	--good: #68d391;
 	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -103,6 +104,17 @@ footer input[type=range] { flex: 1; accent-color: var(--accent); }
 .edge.flow { stroke-dasharray: 10 6; animation: flow 1s linear infinite; }
 @keyframes flow { to { stroke-dashoffset: -16; } }
 .rate { fill: var(--muted); font-size: 10.5px; font-family: var(--mono); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+#charts { display: flex; flex: none; padding: 8px 16px 0; background: var(--panel); border-top: 1px solid var(--border); }
+#chart-labels { width: 170px; flex: none; }
+.chart-label { display: flex; flex-direction: column; justify-content: center; overflow: hidden; font-size: 12px; line-height: 1.25; }
+.chart-label b {
+	font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+}
+.chart-label span { font-family: var(--mono); white-space: nowrap; }
+.chart-label .bad { color: var(--bad); }
+#plot { flex: 1; min-width: 0; position: relative; cursor: crosshair; touch-action: none; }
+#plot canvas { display: block; }
+#cursor { position: absolute; top: 0; left: 0; width: 1px; background: #fff; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -130,9 +142,33 @@ footer input[type=range] { flex: 1; accent-color: var(--accent); }
 			<span>Edge without a tap</span>
 			<svg width="28" height="14"><rect x="2" y="1" width="24" height="12" rx="3" fill="#2a2418" stroke="#f6ad55" stroke-width="2"/></svg>
 			<span>Operator named by the stage; the badge counts the threads running in it</span>
+			<svg width="28" height="12"><rect x="2" y="2" width="24" height="10" fill="#4fd1c5" fill-opacity=".35"/><line x1="2" y1="2" x2="26" y2="2" stroke="#4fd1c5" stroke-width="1.5"/></svg>
+			<span>Buffer pool in use</span>
+			<svg width="28" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="#fc8181" stroke-width="1.5"/></svg>
+			<span>Bytes spilled since the statement began</span>
+			<svg width="28" height="12"><rect x="2" y="2" width="24" height="10" fill="#63b3ed" fill-opacity=".35"/><line x1="2" y1="2" x2="26" y2="2" stroke="#63b3ed" stroke-width="1.5"/></svg>
+			<span>CPU cores spent on the query; the dashed line is its thread count</span>
+			<svg width="28" height="12"><rect x="2" y="2" width="8" height="10" fill="#4fd1c5" fill-opacity=".15"/><rect x="10" y="2" width="8" height="10" fill="#4fd1c5" fill-opacity=".55"/><rect x="18" y="2" width="8" height="10" fill="#4fd1c5"/></svg>
+			<span>CPU of a thread, from idle to a full core</span>
+			<svg width="28" height="12"><rect x="2.5" y="1.5" width="23" height="9" fill="#f6ad55" fill-opacity=".12" stroke="#f6ad55" stroke-dasharray="3 2"/></svg>
+			<span>Flatline: at most one thread busy for a while</span>
+			<svg width="28" height="12"><path d="M2,12 L12,2 M10,12 L20,2 M18,12 L28,2" stroke="#7d8b99" stroke-width="1"/></svg>
+			<span>Sampling gap: frames further apart than 1.5 sample periods, never interpolated</span>
 		</div>
 	</aside>
 </main>
+<section id="charts" hidden>
+	<div id="chart-labels">
+		<div class="chart-label" id="memory-label">
+			<b>Memory</b><span id="memory-value"></span><span id="spill-value"></span>
+		</div>
+		<div class="chart-label" id="cpu-label"><b>CPU</b><span id="cpu-value"></span></div>
+		<div class="chart-label" id="threads-label" title="A thread is busy when it spent at least half a core on the query">
+			<b>Threads</b><span id="threads-value"></span><span id="flatline-value" class="gap"></span>
+		</div>
+	</div>
+	<div id="plot"><canvas id="chart-canvas"></canvas><div id="cursor"></div></div>
+</section>
 <footer id="controls" hidden>
 	<button id="play" title="Play / pause (space)">&#9654;</button>
 	<select id="speed" title="Playback speed"></select>
@@ -154,6 +190,12 @@ var SVG_NS = 'http://www.w3.org/2000/svg';
 var NODE_W = 160, NODE_H = 44, COL = 180, ROW = 100, PAD = 36;
 var SPEEDS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 4];
 var PLAYBACK_MS = 8000;
+var CHART = { memory: 58, cpu: 58, spacing: 10, axis: 18, heatMax: 120 };
+// Leaves the plan most of a short window
+var COMPACT_CHART = { memory: 48, cpu: 40, spacing: 6, axis: 18, heatMax: 64 };
+var COMPACT_HEIGHT = 760;
+// A thread spending at least this share of a core on the query is busy
+var BUSY = 0.5;
 
 function byId(id) {
 	return document.getElementById(id);
@@ -243,7 +285,7 @@ function prepare(query) {
 		var frame = frames[i];
 		var before = i > 0 ? frames[i - 1] : null;
 		var ms = before ? frame.elapsed_ms - before.elapsed_ms : 0;
-		frame.cores = before && ms > 0 ? (frame.cpu_time_ns - before.cpu_time_ns) / 1e6 / ms : null;
+		frame.cores = before && ms > 0 ? Math.max(0, frame.cpu_time_ns - before.cpu_time_ns) / 1e6 / ms : null;
 		frame.gap = before != null && ms > 1.5 * query.header.sample_ms;
 		frame.interval_ms = before ? ms : null;
 		frame.rates = {};
@@ -264,6 +306,63 @@ function prepare(query) {
 			query.maxRate[statement] = Math.max(query.maxRate[statement] || 0, rate);
 		});
 	}
+	prepareThreads(query);
+	query.flatlines = findFlatlines(query);
+}
+
+// CPU share of every thread between consecutive frames, from its CPU time when the platform reports it and from
+// whether it runs a task otherwise. Threads keep their position in the frames of a query
+function prepareThreads(query) {
+	var frames = query.frames;
+	var cpuKnown = false;
+	query.maxThreads = 0;
+	frames.forEach(function (frame) {
+		query.maxThreads = Math.max(query.maxThreads, frame.threads.length);
+		if (frame.cpu_time_ns > 0) cpuKnown = true;
+		frame.threads.forEach(function (thread) { if (thread.cpu_time_ns > 0) cpuKnown = true; });
+	});
+	query.cpuKnown = cpuKnown;
+	if (!cpuKnown) frames.forEach(function (frame) { frame.cores = null; });
+	for (var i = 0; i < frames.length; i++) {
+		var frame = frames[i];
+		frame.use = null;
+		frame.busy = null;
+		if (!frame.interval_ms) continue;
+		var before = frames[i - 1].threads;
+		frame.use = frame.threads.map(function (thread, index) {
+			if (!cpuKnown) return thread.running ? 1 : 0;
+			var last = before[index] ? before[index].cpu_time_ns : 0;
+			return Math.max(0, Math.min(1, (thread.cpu_time_ns - last) / 1e6 / frame.interval_ms));
+		});
+		if (!frame.gap) frame.busy = frame.use.filter(function (use) { return use >= BUSY; }).length;
+	}
+}
+
+// Stretches where at most one thread is busy, long enough to stand out, on a query that ran several threads. A
+// sampling gap ends a stretch: what happened in it is unknown
+function findFlatlines(query) {
+	var frames = query.frames, flatlines = [], run = null;
+	if (query.maxThreads < 2 || frames.length < 2) return flatlines;
+	var minimum = Math.max(5 * query.header.sample_ms, 0.02 * frames[frames.length - 1].elapsed_ms);
+	function close() {
+		if (run) {
+			run.startMs = frames[run.start].elapsed_ms;
+			run.endMs = frames[run.end].elapsed_ms;
+			if (run.endMs - run.startMs >= minimum) flatlines.push(run);
+		}
+		run = null;
+	}
+	for (var i = 1; i < frames.length; i++) {
+		var frame = frames[i];
+		if (frame.busy != null && frame.busy <= 1 && frame.stage !== 'Planning') {
+			if (!run) run = { start: i - 1, end: i };
+			run.end = i;
+		} else {
+			close();
+		}
+	}
+	close();
+	return flatlines;
 }
 
 // Tree layout over the child edges, the root on top: leaves get consecutive columns and a parent is centered over
@@ -331,7 +430,8 @@ function describeEdge(plan, edge) {
 }
 
 var state = {
-	queries: [], query: null, frame: 0, dag: null, dagStatement: null, selected: null, playing: false, speed: 1
+	queries: [], query: null, frame: 0, dag: null, dagStatement: null, selected: null, playing: false, speed: 1,
+	fitDag: null, chart: null
 };
 
 function buildDag(query, plan) {
@@ -355,7 +455,7 @@ function buildDag(query, plan) {
 		root.style.height = layout.height * scale + 'px';
 	};
 	fit();
-	window.onresize = fit;
+	state.fitDag = fit;
 	var edgeLayer = svg('g', {}, root), labelLayer = svg('g', {}, root), nodeLayer = svg('g', {}, root);
 	var dag = { plan: plan, statement: plan.statement_index, edges: [], nodes: [] };
 	plan.edges.forEach(function (edge, edgeId) {
@@ -400,7 +500,8 @@ function buildDag(query, plan) {
 function edgeCounts(frame) {
 	var counts = {};
 	frame.edges.forEach(function (edge) { counts[edge.edge_id] = edge; });
-	return counts;
+)QF",
+R"QF(	return counts;
 }
 
 function updateDag(query, frame) {
@@ -463,8 +564,7 @@ function renderFrame(query, frame) {
 	addRow(list, 'Stage', frame.stage || '\u2014', 'text');
 	addRow(list, 'Elapsed', fmtMs(frame.elapsed_ms));
 	addRow(list, 'Statement', (frame.statement_index + 1) + ' of ' + Math.max(1, query.header.statement_count));
-)QF",
-R"QF(	addRow(list, 'Progress', frame.progress_percentage == null ? '\u2014' : frame.progress_percentage.toFixed(1) + '%');
+	addRow(list, 'Progress', frame.progress_percentage == null ? '\u2014' : frame.progress_percentage.toFixed(1) + '%');
 	addRow(list, 'Rows processed', fmtCount(frame.progress_rows_processed) +
 	       (frame.progress_rows_total ? ' / ' + fmtCount(frame.progress_rows_total) : ''));
 	addRow(list, 'CPU cores', frame.cores == null ? '\u2014' : frame.cores.toFixed(2));
@@ -541,6 +641,257 @@ function renderOperator(frame) {
 	}
 }
 
+function niceStep(raw) {
+	var power = Math.pow(10, Math.floor(Math.log10(raw)));
+	var mantissa = raw / power;
+	return (mantissa <= 1 ? 1 : mantissa <= 2 ? 2 : mantissa <= 5 ? 5 : 10) * power;
+}
+
+function hatchPattern(context) {
+	var tile = document.createElement('canvas');
+	tile.width = tile.height = 8;
+	var tileContext = tile.getContext('2d');
+	tileContext.strokeStyle = 'rgba(125, 139, 153, .55)';
+	tileContext.beginPath();
+	tileContext.moveTo(0, 8);
+	tileContext.lineTo(8, 0);
+	tileContext.moveTo(-2, 2);
+	tileContext.lineTo(2, -2);
+	tileContext.moveTo(6, 10);
+	tileContext.lineTo(10, 6);
+	tileContext.stroke();
+	return context.createPattern(tile, 'repeat');
+}
+
+// Every frame holds its values over the interval since the frame before it, so that the chart left of the cursor
+// shows the frame. Unknown values and sampling gaps are left out, never bridged
+function drawSteps(context, frames, x, top, height, max, valueOf, color, fill) {
+	var y = function (value) { return top + height - Math.min(1, value / max) * height; };
+	var i, value;
+	if (fill) {
+		context.fillStyle = fill;
+		for (i = 1; i < frames.length; i++) {
+			value = frames[i].gap ? null : valueOf(frames[i]);
+			if (value == null) continue;
+			var left = x(frames[i - 1].elapsed_ms);
+			context.fillRect(left, y(value), x(frames[i].elapsed_ms) - left, top + height - y(value));
+		}
+	}
+	context.strokeStyle = color;
+	context.lineWidth = 1.5;
+	context.beginPath();
+	var open = false;
+	for (i = 1; i < frames.length; i++) {
+		value = frames[i].gap ? null : valueOf(frames[i]);
+		if (value == null) {
+			open = false;
+			continue;
+		}
+		if (open) context.lineTo(x(frames[i - 1].elapsed_ms), y(value));
+		else context.moveTo(x(frames[i - 1].elapsed_ms), y(value));
+		context.lineTo(x(frames[i].elapsed_ms), y(value));
+		open = true;
+	}
+	context.stroke();
+}
+
+function chartLayout(query) {
+	var sizes = window.innerHeight < COMPACT_HEIGHT ? COMPACT_CHART : CHART;
+	var rows = Math.max(1, query.maxThreads);
+	var rowHeight = Math.max(2, Math.min(Math.floor(sizes.heatMax / rows), Math.max(8, Math.ceil(24 / rows))));
+	var layout = {
+		memory: sizes.memory, cpu: sizes.cpu, spacing: sizes.spacing, rows: rows, rowHeight: rowHeight, memoryTop: 0
+	};
+	layout.cpuTop = layout.memory + layout.spacing;
+	layout.heatTop = layout.cpuTop + layout.cpu + layout.spacing;
+	layout.heat = rows * rowHeight;
+	layout.axisTop = layout.heatTop + layout.heat;
+	layout.height = layout.axisTop + sizes.axis;
+	return layout;
+}
+
+// Memory, CPU and thread charts over the whole query, drawn once per query and size; the cursor marks the frame
+function drawCharts() {
+	var query = state.query, section = byId('charts');
+	state.chart = null;
+	if (!query || query.frames.length < 2) {
+		section.hidden = true;
+		return;
+	}
+	section.hidden = false;
+	var layout = chartLayout(query);
+	byId('memory-label').style.height = layout.memory + 'px';
+	byId('memory-label').style.marginBottom = layout.spacing + 'px';
+	byId('cpu-label').style.height = layout.cpu + 'px';
+	byId('cpu-label').style.marginBottom = layout.spacing + 'px';
+	byId('threads-label').style.height = Math.max(layout.heat, 34) + 'px';
+	var plot = byId('plot'), canvas = byId('chart-canvas');
+	var width = plot.clientWidth, height = layout.height, ratio = window.devicePixelRatio || 1;
+	canvas.width = Math.round(width * ratio);
+	canvas.height = Math.round(height * ratio);
+	canvas.style.width = width + 'px';
+	canvas.style.height = height + 'px';
+	var context = canvas.getContext('2d');
+	context.setTransform(ratio, 0, 0, ratio, 0, 0);
+	context.font = '10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+	var frames = query.frames, total = Math.max(frames[frames.length - 1].elapsed_ms, 1e-3);
+	var x = function (ms) { return ms / total * width; };
+	state.chart = { width: width, total: total };
+	var areas = [[layout.memoryTop, layout.memory], [layout.cpuTop, layout.cpu], [layout.heatTop, layout.heat]];
+	context.fillStyle = '#0f1419';
+	areas.forEach(function (area) { context.fillRect(0, area[0], width, area[1]); });
+
+	var peakBytes = 1;
+	frames.forEach(function (frame) {
+		peakBytes = Math.max(peakBytes, frame.buffer_pool_used_bytes, frame.spilled_bytes);
+	});
+	var maxBytes = peakBytes * 1.1;
+	drawSteps(context, frames, x, layout.memoryTop, layout.memory, maxBytes,
+	          function (frame) { return frame.buffer_pool_used_bytes; }, '#4fd1c5', 'rgba(79, 209, 197, .3)');
+	drawSteps(context, frames, x, layout.memoryTop, layout.memory, maxBytes,
+	          function (frame) { return frame.spilled_bytes > 0 ? frame.spilled_bytes : null; }, '#fc8181');
+
+	var maxCores = Math.max(1, query.maxThreads);
+	frames.forEach(function (frame) { if (frame.cores != null) maxCores = Math.max(maxCores, frame.cores); });
+	maxCores *= 1.1;
+	drawSteps(context, frames, x, layout.cpuTop, layout.cpu, maxCores,
+	          function (frame) { return frame.cores; }, '#63b3ed', 'rgba(99, 179, 237, .3)');
+	if (!query.cpuKnown) {
+		context.fillStyle = '#7d8b99';
+		context.textBaseline = 'middle';
+		context.fillText('CPU time is not reported', 8, layout.cpuTop + layout.cpu / 2);
+	}
+	if (query.maxThreads) {
+		var threadLine = layout.cpuTop + layout.cpu - query.maxThreads / maxCores * layout.cpu;
+		context.strokeStyle = '#7d8b99';
+		context.lineWidth = 1;
+		context.setLineDash([4, 4]);
+		context.beginPath();
+		context.moveTo(0, threadLine);
+		context.lineTo(width, threadLine);
+		context.stroke();
+		context.setLineDash([]);
+	}
+
+	var i;
+	for (i = 1; i < frames.length; i++) {
+		var frame = frames[i];
+		if (frame.gap || !frame.use) continue;
+		var left = x(frames[i - 1].elapsed_ms), cell = Math.max(0.5, x(frame.elapsed_ms) - left);
+		frame.use.forEach(function (use, row) {
+			if (use < 0.02) return;
+)QF",
+R"QF(			context.fillStyle = 'rgba(79, 209, 197, ' + (0.15 + 0.85 * use).toFixed(3) + ')';
+			context.fillRect(left, layout.heatTop + row * layout.rowHeight, cell,
+			                 layout.rowHeight - (layout.rowHeight > 3 ? 1 : 0));
+		});
+	}
+
+	var hatch = hatchPattern(context);
+	for (i = 1; i < frames.length; i++) {
+		if (!frames[i].gap) continue;
+		var gapLeft = x(frames[i - 1].elapsed_ms), gapWidth = x(frames[i].elapsed_ms) - gapLeft;
+		areas.forEach(function (area) {
+			context.fillStyle = '#0f1419';
+			context.fillRect(gapLeft, area[0], gapWidth, area[1]);
+			context.fillStyle = hatch;
+			context.fillRect(gapLeft, area[0], gapWidth, area[1]);
+		});
+	}
+
+	context.textBaseline = 'top';
+	query.flatlines.forEach(function (flatline) {
+		var left = x(flatline.startMs), right = x(flatline.endMs);
+		context.fillStyle = 'rgba(246, 173, 85, .12)';
+		context.fillRect(left, layout.heatTop, right - left, layout.heat);
+		context.strokeStyle = '#f6ad55';
+		context.lineWidth = 1;
+		context.setLineDash([4, 3]);
+		context.strokeRect(left + 0.5, layout.heatTop + 0.5, right - left - 1, layout.heat - 1);
+		context.setLineDash([]);
+		var label = 'flatline ' + fmtMs(flatline.endMs - flatline.startMs);
+		var labelWidth = context.measureText(label).width;
+		if (labelWidth + 10 < right - left && layout.heat >= 18) {
+			context.fillStyle = '#0f1419';
+			context.fillRect(left + 2, layout.heatTop + 2, labelWidth + 6, 14);
+			context.fillStyle = '#f6ad55';
+			context.fillText(label, left + 5, layout.heatTop + 4);
+		}
+	});
+
+	context.strokeStyle = '#3a4a5c';
+	context.setLineDash([2, 3]);
+	for (i = 1; i < frames.length; i++) {
+		if (frames[i].statement_index === frames[i - 1].statement_index) continue;
+		var boundary = Math.round(x(frames[i - 1].elapsed_ms)) + 0.5;
+		context.beginPath();
+		context.moveTo(boundary, 0);
+		context.lineTo(boundary, layout.axisTop);
+		context.stroke();
+	}
+	context.setLineDash([]);
+
+	var scales = [[fmtBytes(peakBytes), layout.memoryTop]];
+	if (query.maxThreads) scales.push([query.maxThreads + (query.maxThreads === 1 ? ' thread' : ' threads'), layout.cpuTop]);
+	scales.forEach(function (scale) {
+		var scaleWidth = context.measureText(scale[0]).width;
+		context.fillStyle = '#0f1419';
+		context.fillRect(width - scaleWidth - 8, scale[1], scaleWidth + 8, 15);
+		context.fillStyle = '#7d8b99';
+		context.fillText(scale[0], width - scaleWidth - 4, scale[1] + 2);
+	});
+
+	var step = niceStep(total / Math.max(2, width / 90));
+	var unit = total >= 2000 ? 1000 : 1;
+	var decimals = Math.max(0, Math.ceil(-Math.log10(step / unit) - 1e-9));
+	context.strokeStyle = '#3a4a5c';
+	for (var tick = 0; tick <= total + 1e-9; tick += step) {
+		var tickX = Math.round(x(tick)) + 0.5;
+		context.beginPath();
+		context.moveTo(tickX, layout.axisTop);
+		context.lineTo(tickX, layout.axisTop + 4);
+		context.stroke();
+		var text = (tick / unit).toFixed(decimals) + (unit === 1 ? ' ms' : ' s');
+		var textWidth = context.measureText(text).width;
+		context.textAlign = 'left';
+		context.fillText(text, Math.max(0, Math.min(width - textWidth, tickX - textWidth / 2)), layout.axisTop + 5);
+	}
+	byId('cursor').style.height = layout.axisTop + 'px';
+}
+
+function flatlineAt(query, index) {
+	for (var i = 0; i < query.flatlines.length; i++) {
+		var flatline = query.flatlines[i];
+		if (index > flatline.start && index <= flatline.end) return flatline;
+	}
+	return null;
+}
+
+function updateCharts(query, frame) {
+	if (!state.chart) return;
+	byId('cursor').style.transform = 'translateX(' + (frame.elapsed_ms / state.chart.total * state.chart.width) + 'px)';
+	byId('memory-value').textContent = 'pool ' + fmtBytes(frame.buffer_pool_used_bytes);
+	var spill = byId('spill-value');
+	spill.textContent = 'spilled ' + fmtBytes(frame.spilled_bytes);
+	spill.className = frame.spilled_bytes > 0 ? 'bad' : '';
+	byId('cpu-value').textContent = frame.cores == null ? '\u2014' : frame.cores.toFixed(2) + ' cores';
+	byId('threads-value').textContent = frame.busy == null ? '\u2014' : frame.busy + ' of ' + frame.threads.length + ' busy';
+	var flatline = flatlineAt(query, state.frame);
+	byId('flatline-value').textContent = flatline ? 'flatline ' + fmtMs(flatline.endMs - flatline.startMs) : '';
+}
+
+// The frame nearest to a time
+function frameAt(frames, ms) {
+	var low = 0, high = frames.length - 1;
+	while (low < high) {
+		var middle = (low + high) >> 1;
+		if (frames[middle].elapsed_ms < ms) low = middle + 1;
+		else high = middle;
+	}
+	if (low > 0 && ms - frames[low - 1].elapsed_ms < frames[low].elapsed_ms - ms) low--;
+	return low;
+}
+
 function render() {
 	var query = state.query;
 	if (!query || !query.frames.length) return;
@@ -550,6 +901,7 @@ function render() {
 		buildDag(query, query.plans[frame.statement_index]);
 	}
 	updateDag(query, frame);
+	updateCharts(query, frame);
 	renderFrame(query, frame);
 	renderOperator(frame);
 	var last = query.frames[query.frames.length - 1];
@@ -631,6 +983,7 @@ function selectQuery(index) {
 	SPEEDS.forEach(function (candidate) { if (total / candidate >= PLAYBACK_MS) speed = candidate; });
 	state.speed = speed;
 	byId('speed').value = String(speed);
+	drawCharts();
 	if (!query.frames.length) {
 		byId('dag').appendChild(html('div', 'This query has no frames', 'empty'));
 		return;
@@ -675,6 +1028,25 @@ function init() {
 	select.hidden = state.queries.length < 2;
 	select.addEventListener('change', function () { selectQuery(Number(select.value)); });
 	byId('play').addEventListener('click', function () { if (state.playing) pause(); else play(); });
+	window.addEventListener('resize', function () {
+		drawCharts();
+		if (state.fitDag) state.fitDag();
+		if (state.query && state.query.frames.length) render();
+	});
+	var plot = byId('plot');
+	var seek = function (event) {
+		if (!state.chart) return;
+		var ms = (event.clientX - plot.getBoundingClientRect().left) / state.chart.width * state.chart.total;
+		pause();
+		setFrame(frameAt(state.query.frames, ms));
+	};
+	plot.addEventListener('pointerdown', function (event) {
+		plot.setPointerCapture(event.pointerId);
+		seek(event);
+	});
+	plot.addEventListener('pointermove', function (event) {
+		if (plot.hasPointerCapture(event.pointerId)) seek(event);
+	});
 	byId('slider').addEventListener('input', function (event) {
 		pause();
 		setFrame(Number(event.target.value));
