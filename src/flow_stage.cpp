@@ -1,7 +1,7 @@
 #include "flow_stage.hpp"
 
+#include "duckdb/common/insertion_order_preserving_map.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/unordered_map.hpp"
 
 namespace duckdb {
 
@@ -245,33 +245,22 @@ string FlowStage::Classify(optional_ptr<const FlowPlan> plan, const FlowFrame &f
 	} else {
 		FlowStageClassifier classifier(*plan);
 		// Labels in the order their first thread appears, so that ties go to the thread that joined the query first
-		vector<pair<string, idx_t>> label_counts;
+		InsertionOrderPreservingMap<idx_t> label_counts;
 		for (auto &thread : frame.threads) {
 			if (!thread.running || !thread.active_edge_id.IsValid() ||
 			    thread.active_edge_id.GetIndex() >= plan->edges.size()) {
 				continue;
 			}
-			auto label = classifier.Label(thread.active_edge_id.GetIndex());
-			bool found = false;
-			for (auto &entry : label_counts) {
-				if (entry.first == label) {
-					entry.second++;
-					found = true;
-					break;
-				}
-			}
-			if (!found) {
-				label_counts.emplace_back(std::move(label), 1);
-			}
+			label_counts[classifier.Label(thread.active_edge_id.GetIndex())]++;
 		}
 		if (!label_counts.empty()) {
-			idx_t best = 0;
-			for (idx_t i = 1; i < label_counts.size(); i++) {
-				if (label_counts[i].second > label_counts[best].second) {
-					best = i;
+			idx_t best_count = 0;
+			for (auto &entry : label_counts) {
+				if (entry.second > best_count) {
+					best_count = entry.second;
+					stage = entry.first;
 				}
 			}
-			stage = label_counts[best].first;
 		} else {
 			stage = frame.running_thread_count > 0 ? EXECUTING : IDLE;
 		}

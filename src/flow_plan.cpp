@@ -1,5 +1,7 @@
 #include "flow_plan.hpp"
 
+#include "flow_history.hpp"
+
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/planner/logical_operator.hpp"

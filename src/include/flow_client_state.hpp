@@ -11,6 +11,8 @@
 
 namespace duckdb {
 
+struct DBConfig;
+
 //! Per-connection state that hands the query running on the connection to the sampler while it runs, tracks the
 //! threads executing it, and records it into the history when it ends. Owned by the ClientContext and destroyed with
 //! it
@@ -20,6 +22,10 @@ public:
 
 	FlowClientState(shared_ptr<FlowHistoryStore> history, shared_ptr<FlowSampler> sampler);
 	~FlowClientState() override;
+
+	//! Registers the optimizer extension that hands the optimized plan of every statement to the FlowClientState of the
+	//! connection. It runs after all of DuckDB's own optimizers, so it sees the plan that is executed
+	static void RegisterOptimizer(DBConfig &config);
 
 	using ClientContextState::QueryEnd;
 	void QueryBegin(ClientContext &context) override;

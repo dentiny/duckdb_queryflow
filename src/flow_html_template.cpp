@@ -1,4 +1,4 @@
-#include "flow_html_exporter.hpp"
+#include "flow_export.hpp"
 
 #include "duckdb/common/serializer/write_stream.hpp"
 

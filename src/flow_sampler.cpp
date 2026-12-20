@@ -2,20 +2,21 @@
 
 #include "flow_stage.hpp"
 
+#include "duckdb/common/chrono.hpp"
 #include "duckdb/main/client_context.hpp"
-
-#include <chrono>
 
 namespace duckdb {
 
 FlowSampler::~FlowSampler() {
+	unique_ptr<thread> thread_to_join;
 	{
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		shutdown = true;
+		thread_to_join = std::move(sampler_thread);
 	}
 	wakeup.notify_all();
-	if (sampler_thread && sampler_thread->joinable()) {
-		sampler_thread->join();
+	if (thread_to_join && thread_to_join->joinable()) {
+		thread_to_join->join();
 	}
 }
 
@@ -89,7 +90,7 @@ vector<FlowActiveQuery> FlowSampler::Active() {
 		active.query = record.query;
 		active.mode = record.mode;
 		active.statement_index = CurrentStatementIndex(record);
-		active.start_ns = record.start_ns;
+		active.start_time = record.start_time;
 		active.frame_count = frames.size();
 		active.latest_frame = frames.back();
 		if (frames.size() >= 2 && frames[frames.size() - 2].statement_index == frames.back().statement_index) {
@@ -163,7 +164,7 @@ void FlowSampler::Run() {
 			wakeup.wait(guard, has_work);
 			continue;
 		}
-		wakeup.wait_for(guard, std::chrono::milliseconds(NextIntervalMs()), is_shutdown);
+		wakeup.wait_for(guard, milliseconds(NextIntervalMs()), is_shutdown);
 		if (!shutdown) {
 			SampleAll();
 		}
@@ -178,7 +179,7 @@ void FlowSampler::SampleAll() {
 		}
 		// An exception escaping the sampler thread would terminate the process, a failed capture only loses a frame
 		try {
-			auto frame = FlowSnapshotCollector::Capture(entry.first.get(), query.record->start_ns);
+			auto frame = FlowSnapshotCollector::Capture(entry.first.get(), query.record->start_time);
 			frame.statement_index = CurrentStatementIndex(*query.record);
 			query.thread_tracker->Capture(frame);
 			CaptureEdges(*query.record, frame);

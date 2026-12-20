@@ -1,7 +1,7 @@
 #include "flow_profiler_renderer.hpp"
 
 #include "flow_client_state.hpp"
-#include "flow_html_exporter.hpp"
+#include "flow_export.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"

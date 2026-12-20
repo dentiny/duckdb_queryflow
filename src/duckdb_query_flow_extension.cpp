@@ -2,17 +2,12 @@
 
 #include "duckdb_query_flow_extension.hpp"
 
-#include "flow_active_function.hpp"
 #include "flow_client_state.hpp"
 #include "flow_config.hpp"
-#include "flow_export_function.hpp"
+#include "flow_functions.hpp"
 #include "flow_history.hpp"
-#include "flow_history_function.hpp"
-#include "flow_optimizer.hpp"
 #include "flow_profiler_renderer.hpp"
-#include "flow_progress_function.hpp"
 #include "flow_sampler.hpp"
-#include "flow_status_function.hpp"
 
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -35,14 +30,9 @@ void LoadInternal(ExtensionLoader &loader) {
 	for (auto &connection : ConnectionManager::Get(db).GetConnectionList()) {
 		FlowExtensionCallback::Attach(*connection, history, sampler);
 	}
-	RegisterFlowOptimizer(config);
+	FlowClientState::RegisterOptimizer(config);
 	FlowProfilerRenderer::Register(config);
-
-	RegisterFlowStatusFunction(loader);
-	RegisterFlowHistoryFunctions(loader, history);
-	RegisterFlowProgressFunctions(loader, history);
-	RegisterFlowExportFunctions(loader, std::move(history));
-	RegisterFlowActiveFunction(loader, std::move(sampler));
+	RegisterFlowFunctions(loader, std::move(history), std::move(sampler));
 }
 
 } // namespace
@@ -50,6 +40,7 @@ void LoadInternal(ExtensionLoader &loader) {
 void DuckdbQueryFlowExtension::Load(ExtensionLoader &loader) {
 	LoadInternal(loader);
 }
+
 std::string DuckdbQueryFlowExtension::Name() {
 	return "duckdb_query_flow";
 }

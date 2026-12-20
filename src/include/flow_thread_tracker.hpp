@@ -1,15 +1,13 @@
 #pragma once
 
-#include "flow_snapshot.hpp"
-#include "flow_thread_cpu.hpp"
+#include "flow_history.hpp"
 
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/thread_annotation.hpp"
-
-#include <thread>
 
 namespace duckdb {
 
@@ -38,9 +36,25 @@ private:
 	//! the cache of the thread, which can outlive the tracked thread
 	using ActiveEdgeSlot = atomic<idx_t>;
 
+	//! CPU clock of one OS thread, resolved on the thread itself and readable from any thread. Reading the clock of a
+	//! thread that has exited is undefined (its id may already belong to another thread), so a reader must know the
+	//! thread is still alive. Supported on Linux and macOS, elsewhere every read fails
+	struct CpuClock {
+		bool supported = false;
+		//! OS thread id, e.g. the TID shown by top -H on Linux, 0 if unsupported
+		uint64_t os_thread_id = 0;
+		//! clockid_t on Linux, mach_port_t on macOS
+		int64_t native_clock = 0;
+
+		//! The clock of the calling thread, resolved once per thread
+		static const CpuClock &Current();
+		//! Reads the user plus system CPU time the thread consumed since it started, in nanoseconds
+		bool TryReadCpuNanos(uint64_t &cpu_ns) const;
+	};
+
 	struct TrackedThread {
-		std::thread::id thread_id;
-		FlowThreadCpuClock clock;
+		thread_id id;
+		CpuClock clock;
 		shared_ptr<ActiveEdgeSlot> active_edge;
 		//! CPU time of the task steps the thread finished
 		uint64_t finished_cpu_ns = 0;
@@ -52,7 +66,7 @@ private:
 		idx_t step_depth = 0;
 	};
 
-	optional_ptr<TrackedThread> Find(std::thread::id thread_id) DUCKDB_REQUIRES(lock);
+	optional_ptr<TrackedThread> Find(thread_id id) DUCKDB_REQUIRES(lock);
 	//! Caches the slot of the calling thread for the current query, null if the thread is not tracked
 	void CacheActiveEdgeSlot(optional_ptr<TrackedThread> thread) DUCKDB_REQUIRES(lock);
 

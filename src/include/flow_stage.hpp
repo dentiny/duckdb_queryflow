@@ -1,7 +1,7 @@
 #pragma once
 
+#include "flow_history.hpp"
 #include "flow_plan.hpp"
-#include "flow_snapshot.hpp"
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_ptr.hpp"

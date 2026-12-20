@@ -1,8 +1,6 @@
 #pragma once
 
-#include "flow_edge_counters.hpp"
-#include "flow_snapshot.hpp"
-
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
@@ -10,7 +8,23 @@
 
 namespace duckdb {
 
+struct FlowFrame;
 class LogicalOperator;
+
+//! Cumulative counters of the rows flowing along one plan edge. Every thread executing the tap on the edge adds to
+//! them and the sampler reads them, both with relaxed ordering: each counter is independent, and a reader only needs
+//! to eventually see the additions
+struct FlowEdgeCounters {
+	explicit FlowEdgeCounters(bool track_bytes_p) : track_bytes(track_bytes_p) {
+	}
+
+	//! Whether the tap also counts bytes (query_flow_track_bytes)
+	const bool track_bytes;
+	atomic<uint64_t> rows {0};
+	atomic<uint64_t> chunks {0};
+	//! Stays 0 unless track_bytes
+	atomic<uint64_t> bytes {0};
+};
 
 //! Role of a join input. DuckDB's physical joins materialize their right input (build) and stream their left input
 //! through it (probe); range joins may materialize both

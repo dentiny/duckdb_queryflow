@@ -9,6 +9,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/thread_annotation.hpp"
+#include "duckdb/common/time_point.hpp"
 
 namespace duckdb {
 
@@ -21,8 +22,8 @@ struct FlowActiveQuery {
 	string query;
 	FlowMode mode = FlowMode::OFF;
 	idx_t statement_index = 0;
-	//! See FlowMonotonicNanos
-	int64_t start_ns = 0;
+	//! Monotonic begin timestamp of the query
+	TimePoint start_time;
 	//! Frames sampled so far, including the baseline frame
 	idx_t frame_count = 0;
 	FlowFrame latest_frame;

@@ -43,10 +43,17 @@ void ThrowIfNull(const Value &parameter, const char *option_name) {
 	}
 }
 
+void ValidateMinOption(const Value &parameter, const char *option_name, int64_t min_value) {
+	ThrowIfNull(parameter, option_name);
+	auto value = parameter.GetValue<int64_t>();
+	if (value < min_value) {
+		throw InvalidInputException("%s must be at least %d, got %d", option_name, min_value, value);
+	}
+}
+
 void SetMode(ClientContext &context, SetScope scope, Value &parameter) {
 	ThrowIfNull(parameter, FlowConfig::MODE_OPTION);
-	auto mode = FlowModeFromString(parameter.GetValue<string>());
-	parameter = Value(FlowModeToString(mode));
+	parameter = Value(FlowModeToString(FlowModeFromString(parameter.GetValue<string>())));
 }
 
 void SetTrackBytes(ClientContext &context, SetScope scope, Value &parameter) {
@@ -58,21 +65,11 @@ void SetProgressBar(ClientContext &context, SetScope scope, Value &parameter) {
 }
 
 void SetSampleMs(ClientContext &context, SetScope scope, Value &parameter) {
-	ThrowIfNull(parameter, FlowConfig::SAMPLE_MS_OPTION);
-	auto sample_ms = parameter.GetValue<int64_t>();
-	if (sample_ms < FlowConfig::MIN_SAMPLE_MS) {
-		throw InvalidInputException("%s must be at least %d, got %d", FlowConfig::SAMPLE_MS_OPTION,
-		                            FlowConfig::MIN_SAMPLE_MS, sample_ms);
-	}
+	ValidateMinOption(parameter, FlowConfig::SAMPLE_MS_OPTION, FlowConfig::MIN_SAMPLE_MS);
 }
 
 void SetMaxHistory(ClientContext &context, SetScope scope, Value &parameter) {
-	ThrowIfNull(parameter, FlowConfig::MAX_HISTORY_OPTION);
-	auto max_history = parameter.GetValue<int64_t>();
-	if (max_history < FlowConfig::MIN_MAX_HISTORY) {
-		throw InvalidInputException("%s must be at least %d, got %d", FlowConfig::MAX_HISTORY_OPTION,
-		                            FlowConfig::MIN_MAX_HISTORY, max_history);
-	}
+	ValidateMinOption(parameter, FlowConfig::MAX_HISTORY_OPTION, FlowConfig::MIN_MAX_HISTORY);
 }
 
 ExtensionOption GlobalOnlyOption(string description, LogicalType type, set_option_callback_t set_function,

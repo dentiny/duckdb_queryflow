@@ -1,10 +1,15 @@
 #pragma once
 
-#include "flow_snapshot.hpp"
+#include "flow_history.hpp"
+#include "flow_sampler.hpp"
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/progress_bar/progress_bar_display.hpp"
+#include "duckdb/common/time_point.hpp"
 
 namespace duckdb {
+
+class ClientContext;
 
 //! What the progress line shows of one frame
 struct FlowProgressSample {
@@ -68,6 +73,36 @@ struct FlowProgressLine {
 	//! Columns the text takes in a terminal. Every code point counts as one column, which holds for the characters of
 	//! a progress line, and ANSI escape sequences take none
 	static idx_t Width(const string &text);
+};
+
+//! Prints the progress line of the statement running on a connection in place of DuckDB's progress bar, redrawn from
+//! the latest frame of the query at most every REDRAW_INTERVAL_MS. Created by DuckDB for every statement that prints
+//! a progress bar, and only called on the thread running the statement. Prints nothing unless stdout is a terminal
+class FlowProgressDisplay : public ProgressBarDisplay {
+public:
+	static constexpr int64_t REDRAW_INTERVAL_MS = 100;
+
+	FlowProgressDisplay(ClientContext &context, shared_ptr<FlowSampler> sampler);
+
+	void Update(double percentage) override;
+	//! Prints the line of the finished statement and ends it
+	void Finish() override;
+
+private:
+	void Draw(double percentage);
+
+	ClientContext &context;
+	shared_ptr<FlowSampler> sampler;
+	const bool enabled;
+	const bool color;
+	//! Scale of the CPU waveform
+	const idx_t thread_count;
+	FlowProgressWindow window;
+	TimePoint start;
+	TimePoint last_draw;
+	bool drawn = false;
+	//! Columns of the line printed last, which a shorter line has to blank out
+	idx_t printed_width = 0;
 };
 
 } // namespace duckdb
