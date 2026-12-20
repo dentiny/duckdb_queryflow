@@ -26,6 +26,7 @@ void LoadInternal(ExtensionLoader &loader) {
 	auto history = make_shared_ptr<FlowHistoryStore>();
 	auto sampler = make_shared_ptr<FlowSampler>();
 	ExtensionCallback::Register(config, make_shared_ptr<FlowExtensionCallback>(history, sampler));
+	// Connections opened before the extension was loaded, including the one loading it, get no OnConnectionOpened
 	for (auto &connection : ConnectionManager::Get(db).GetConnectionList()) {
 		FlowExtensionCallback::Attach(*connection, history, sampler);
 	}

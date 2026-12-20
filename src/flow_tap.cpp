@@ -32,10 +32,12 @@ uint64_t ValueBytes(const RecursiveUnifiedVectorFormat &format, idx_t row) {
 		return RangeBytes(format.children[0], entry.offset, entry.length);
 	}
 	case PhysicalType::ARRAY: {
+		// The child of an array holds the elements of every array back to back, after resolving any dictionary
 		auto array_size = ArrayType::GetSize(format.logical_type);
 		return RangeBytes(format.children[0], index * array_size, array_size);
 	}
 	case PhysicalType::STRUCT: {
+		// A struct is never a dictionary, so its fields are at the same index as the struct itself
 		uint64_t bytes = 0;
 		for (auto &child : format.children) {
 			bytes += ValueBytes(child, index);
@@ -59,6 +61,10 @@ uint64_t RangeBytes(const RecursiveUnifiedVectorFormat &format, idx_t offset, id
 	return bytes;
 }
 
+//! Bytes of the non-NULL values of the chunk: the width of each fixed-size value, the length of each string or blob,
+//! and for lists, arrays and structs the bytes of their elements or fields. This is the size of the data rather than
+//! of the memory holding it, which is ambiguous once vectors share buffers, dictionaries and string heaps. It takes a
+//! pass over every value
 uint64_t ChunkBytes(const DataChunk &chunk) {
 	uint64_t bytes = 0;
 	for (idx_t col = 0; col < chunk.ColumnCount(); col++) {
@@ -74,10 +80,12 @@ const string &TapIdentifier() {
 	return identifier;
 }
 
+//! Per-thread state of a tap, accumulating the counts of its thread until they are published
 class FlowTapState : public OperatorState {
 public:
 	explicit FlowTapState(shared_ptr<FlowEdgeCounters> counters_p) : counters(std::move(counters_p)) {
 	}
+	// Also publishes on destruction, in case the pipeline ends without finalizing its operators
 	~FlowTapState() override {
 		Publish();
 	}
@@ -117,14 +125,19 @@ private:
 	uint64_t pending_bytes = 0;
 };
 
+//! Operators below which no edge is tapped
 bool LeavesSubtreeUntapped(const LogicalOperator &op) {
 	switch (op.type) {
+	// EXPLAIN renders the plan below it, which must not show the taps, unless it renders the flow of the run instead
 	case LogicalOperatorType::LOGICAL_EXPLAIN: {
 		auto &explain = op.Cast<LogicalExplain>();
 		return explain.explain_type != ExplainType::EXPLAIN_ANALYZE ||
 		       StringUtil::Lower(explain.format.format) != FlowProfilerRenderer::FORMAT_NAME;
 	}
+	// The plan below a PREPARE is kept and executed by later queries, which the counters do not belong to
 	case LogicalOperatorType::LOGICAL_PREPARE:
+	// DuckDB only reuses the pipelines of a recursion across iterations when it knows all their operators to be
+	// repeatable, which it never assumes of an extension operator
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 		return true;
 	default:
@@ -132,17 +145,22 @@ bool LeavesSubtreeUntapped(const LogicalOperator &op) {
 	}
 }
 
+//! Consumers whose inputs are never tapped
 bool LeavesInputsUntapped(LogicalOperatorType type) {
 	switch (type) {
+	// EXPLAIN ANALYZE discards the rows of the query it runs
 	case LogicalOperatorType::LOGICAL_EXPLAIN:
+	// Planned by looking at the operators of their inputs
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+	// Planned by the catalog of the target table, which may look at the operators of its input
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_UPDATE:
 	case LogicalOperatorType::LOGICAL_DELETE:
 	case LogicalOperatorType::LOGICAL_MERGE_INTO:
 	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+	// Planned by other extensions, or a tap already
 	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
 		return true;
 	default:
@@ -150,16 +168,21 @@ bool LeavesInputsUntapped(LogicalOperatorType type) {
 	}
 }
 
+//! Producers whose output is never tapped: joins recognize a CTE scan as their direct input, and extension operators
+//! are planned by other extensions or are a tap already
 bool LeavesOutputUntapped(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_CTE_REF || type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR;
 }
 
+//! A LIMIT is planned differently over a scan, and over an aggregate it can be pushed into
 bool IsGetOrAggregate(const LogicalOperator &op) {
 	return op.type == LogicalOperatorType::LOGICAL_GET ||
 	       op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 	       op.type == LogicalOperatorType::LOGICAL_DISTINCT;
 }
 
+//! Aggregates, windows and AsOf joins are planned differently over a scan partitioned by their keys, which is only
+//! possible when the scan reports its partitions
 bool IsPartitionedGet(const LogicalOperator &op) {
 	return op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().function.get_partition_info != nullptr;
 }
@@ -177,6 +200,8 @@ public:
 		}
 	}
 
+	//! Taps the edges of the subtree of the operator, returning the node id of the operator. Node ids are assigned in
+	//! preorder like FlowPlan::Extract does, so they match the nodes of flow_plan
 	idx_t Visit(LogicalOperator &op, bool tappable_subtree) {
 		auto node_id = next_node_id++;
 		D_ASSERT(node_id < flow_plan.nodes.size() && flow_plan.nodes[node_id].operator_type == op.type);
@@ -185,6 +210,7 @@ public:
 			MarkInspectedInputs(op);
 		}
 		for (auto &child : op.children) {
+			// The child is visited before it is tapped, so the tap gets no node id
 			auto child_node_id = Visit(*child, tappable_subtree);
 			if (tappable_subtree && CanTap(op, *child)) {
 				Tap(child, child_node_id);
@@ -194,6 +220,7 @@ public:
 	}
 
 private:
+	//! Leaves untapped the operators below the consumer that its physical planning looks through
 	void MarkInspectedInputs(const LogicalOperator &op) {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_LIMIT:
@@ -211,6 +238,9 @@ private:
 		}
 	}
 
+	//! Planning looks through a chain of projections, and of filters too if through_filters is set, starting at the
+	//! input of a consumer. If the operator ending the chain is one it looks for, the outputs of the whole chain,
+	//! including that operator, are left untapped
 	void MarkInspectedChain(const LogicalOperator &input, bool through_filters,
 	                        bool (*is_inspected_end)(const LogicalOperator &)) {
 		vector<reference<const LogicalOperator>> chain;
@@ -242,6 +272,7 @@ private:
 		auto edge_id = child_edge_ids[child_node_id];
 		D_ASSERT(edge_id.IsValid());
 		auto counters = make_shared_ptr<FlowEdgeCounters>(track_bytes);
+		// Reserved first, so that once the tap is placed its edge is listed without failing
 		flow_plan.tapped_edge_ids.reserve(flow_plan.tapped_edge_ids.size() + 1);
 		LogicalFlowTap::Insert(child, edge_id.GetIndex(), counters, thread_tracker);
 		flow_plan.edges[edge_id.GetIndex()].counters = std::move(counters);
@@ -252,7 +283,9 @@ private:
 	bool track_bytes;
 	shared_ptr<FlowThreadTracker> thread_tracker;
 	idx_t next_node_id = 0;
+	//! Edge from each node into its parent, by node id, invalid for the root
 	vector<optional_idx> child_edge_ids;
+	//! Operators whose output into their parent must stay untapped
 	reference_set_t<const LogicalOperator> untapped_producers;
 };
 
@@ -267,9 +300,11 @@ void LogicalFlowTap::Insert(unique_ptr<LogicalOperator> &child, idx_t edge_id, s
                             shared_ptr<FlowThreadTracker> thread_tracker) {
 	auto tap = make_uniq<LogicalFlowTap>(edge_id, std::move(counters), std::move(thread_tracker));
 	tap->types = child->types;
+	// Some joins and samples are planned from the estimated cardinality of their input
 	tap->estimated_cardinality = child->estimated_cardinality;
 	tap->has_estimated_cardinality = child->has_estimated_cardinality;
 	tap->children.reserve(1);
+	// Nothing below can throw, so the child cannot be lost half way
 	tap->children.push_back(std::move(child));
 	child = std::move(tap);
 }
@@ -350,6 +385,7 @@ void InsertFlowTaps(LogicalOperator &root, FlowPlan &flow_plan, bool track_bytes
                     shared_ptr<FlowThreadTracker> thread_tracker) {
 	FlowTapInserter inserter(flow_plan, track_bytes, std::move(thread_tracker));
 	inserter.Visit(root, true);
+	// An edge is tapped after the edges of the subtree of its producer, so the reverse order lists it before them
 	std::reverse(flow_plan.tapped_edge_ids.begin(), flow_plan.tapped_edge_ids.end());
 }
 

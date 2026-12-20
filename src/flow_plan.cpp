@@ -45,6 +45,8 @@ FlowJoinSide JoinSideOf(const LogicalOperator &consumer, idx_t child_index) {
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 		return child_index == 0 ? FlowJoinSide::PROBE : FlowJoinSide::BUILD;
 	default:
+		// Delim joins are left unlabelled: they are planned into a join plus the duplicate elimination of its left
+		// input, which is materialized as well
 		return FlowJoinSide::NONE;
 	}
 }
@@ -54,6 +56,7 @@ public:
 	explicit FlowPlanExtractor(FlowPlan &plan_p) : plan(plan_p) {
 	}
 
+	//! Adds the operator and its subtree to the plan, returning the node id of the operator
 	idx_t Visit(const LogicalOperator &op) {
 		auto node_id = plan.nodes.size();
 		FlowPlanNode node;
@@ -65,6 +68,7 @@ public:
 		node.details = op.ParamsToString();
 		plan.nodes.push_back(std::move(node));
 
+		// A CTE is always visited before the operators scanning it, which are in its subtree
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 			cte_node_ids[op.Cast<LogicalCTE>().table_index] = node_id;
@@ -99,6 +103,7 @@ private:
 	}
 
 	FlowPlan &plan;
+	//! Node ids of the CTEs visited so far, by CTE table index
 	unordered_map<TableIndex, idx_t> cte_node_ids;
 };
 

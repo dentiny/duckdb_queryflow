@@ -23,6 +23,7 @@ typename METRIC::METRIC_TYPE ReadMetric(const profiler_metrics_t &metrics) {
 
 void CaptureDatabaseGauges(ClientContext &context, FlowFrame &frame) {
 	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	// Without flushing the per-thread caches the reading is off by at most 2 MiB, but takes a single atomic load
 	frame.buffer_pool_used_bytes = buffer_manager.GetBufferPool().GetUsedMemory(false);
 	frame.temp_storage_used_bytes = buffer_manager.GetUsedSwap();
 }

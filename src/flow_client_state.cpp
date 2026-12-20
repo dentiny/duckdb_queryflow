@@ -17,6 +17,8 @@ namespace duckdb {
 
 namespace {
 
+//! Captures a frame closing the record, without its stage. DuckDB resets the progress before QueryEnd and before it
+//! renders a profile, so the frame keeps the last progress that was observed
 FlowFrame CaptureClosingFrame(ClientContext &context, const FlowQueryRecord &record,
                               const FlowThreadTracker &thread_tracker) {
 	auto frame = FlowSnapshotCollector::Capture(context, record.start_time);
@@ -50,6 +52,7 @@ FlowClientState::FlowClientState(shared_ptr<FlowHistoryStore> history_p, shared_
 }
 
 FlowClientState::~FlowClientState() {
+	// Normally QueryEnd already stopped the observation, unless the context is destroyed during stack unwinding
 	if (observed_context) {
 		StopObserving(*observed_context);
 	}
@@ -93,11 +96,13 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 	}
 	RestoreProgressDisplay(context);
 	profile_page_path.clear();
+	// Observing a query must never fail it
 	bool progress_bar = false;
 	try {
 		auto config = FlowConfig::Get(context);
 		auto mode = config.mode;
 		if (!config.Enabled()) {
+			// The flow_html profile of a query replays its flow, so the query is observed even if the mode is off
 			if (!FlowProfilerRenderer::ProfilesQueries(context)) {
 				return;
 			}
@@ -115,6 +120,7 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		auto baseline = FlowSnapshotCollector::CaptureBaseline(context);
 		baseline.stage = FlowStage::PLANNING;
 		record->frames.push_back(std::move(baseline));
+		// Begins before the sampler can capture the query, so no frame shows the threads of the previous query
 		thread_tracker->Begin();
 		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));
 		observed_context = &context;
@@ -144,6 +150,7 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	if (!observed_context) {
 		return;
 	}
+	// QueryEnd also runs while a connection is being destroyed, so it must not throw
 	try {
 		string page_path;
 		std::swap(page_path, profile_page_path);
@@ -201,6 +208,7 @@ void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &pla
 	if (!observed_context) {
 		return;
 	}
+	// An exception thrown here would fail the query. If tapping fails half way, the taps already placed are harmless
 	try {
 		auto flow_plan = FlowPlan::Extract(plan);
 		if (observed_mode == FlowMode::TAP) {
@@ -211,6 +219,7 @@ void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &pla
 	}
 }
 
+// An exception thrown here would fail the task, and with it the query
 void FlowClientState::OnTaskStart(ClientContext &context) {
 	try {
 		thread_tracker->TaskStart();

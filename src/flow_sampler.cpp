@@ -25,6 +25,7 @@ void FlowSampler::Begin(ClientContext &context, unique_ptr<FlowQueryRecord> reco
 	D_ASSERT(sample_ms > 0);
 	{
 		annotated_lock_guard<annotated_mutex> guard(lock);
+		// Started before registering the query, so a failure to start it leaves no query the caller thinks unobserved
 		if (!sampler_thread) {
 			sampler_thread = make_uniq<thread>([this]() { Run(); });
 		}
@@ -54,6 +55,7 @@ void FlowSampler::SetStatementPlan(ClientContext &context, unique_ptr<FlowPlan> 
 	}
 	auto &record = *entry->second.record;
 	plan->statement_index = CurrentStatementIndex(record);
+	// A statement is optimized again when it is rebound, and the last plan is the one that runs
 	if (!record.plans.empty() && record.plans.back()->statement_index == plan->statement_index) {
 		record.plans.back() = std::move(plan);
 	} else {
@@ -124,6 +126,7 @@ idx_t FlowSampler::CurrentStatementIndex(const FlowQueryRecord &record) {
 namespace {
 
 optional_ptr<const FlowPlan> StatementPlan(const FlowQueryRecord &record, idx_t statement_index) {
+	// Until the statement is optimized, the last plan belongs to a previous statement
 	if (!record.plans.empty() && record.plans.back()->statement_index == statement_index) {
 		return record.plans.back().get();
 	}
@@ -149,6 +152,7 @@ void FlowSampler::ClassifyStage(const FlowQueryRecord &record, FlowFrame &frame)
 
 void FlowSampler::Run() {
 	annotated_unique_lock<annotated_mutex> guard(lock);
+	// The condition variable calls the predicates with the lock held, which the analysis cannot see through
 	auto has_work = [&]() DUCKDB_REQUIRES(lock) {
 		return shutdown || !queries.empty();
 	};
@@ -173,6 +177,7 @@ void FlowSampler::SampleAll() {
 		if (++query.ticks % query.stride != 0) {
 			continue;
 		}
+		// An exception escaping the sampler thread would terminate the process, a failed capture only loses a frame
 		try {
 			auto frame = FlowSnapshotCollector::Capture(entry.first.get(), query.record->start_time);
 			frame.statement_index = CurrentStatementIndex(*query.record);
@@ -197,6 +202,7 @@ idx_t FlowSampler::NextIntervalMs() const {
 void FlowSampler::AppendFrame(ObservedQuery &query, FlowFrame frame) {
 	auto &frames = query.record->frames;
 	if (frames.size() >= MAX_FRAMES_PER_QUERY) {
+		// Keep the baseline frame and every other frame after it, which halves the sampling rate of the history
 		idx_t kept = 1;
 		for (idx_t i = 2; i < frames.size(); i += 2) {
 			frames[kept++] = std::move(frames[i]);

@@ -91,6 +91,7 @@ void FlowConfig::Register(DBConfig &config) {
 	config.AddExtensionOption(PROGRESS_BAR_OPTION,
 	                          "Whether observed queries print the query flow progress line instead of the progress bar",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(DEFAULT_PROGRESS_BAR), SetProgressBar);
+	// The sampler thread and the history store are shared by all connections, so these are database-wide
 	config.AddExtensionOption(SAMPLE_MS_OPTION,
 	                          GlobalOnlyOption("Query flow sampling interval in milliseconds", LogicalType::BIGINT,
 	                                           SetSampleMs, Value::BIGINT(DEFAULT_SAMPLE_MS)));

@@ -14,7 +14,9 @@ namespace duckdb {
 
 namespace {
 
+//! Slot of the calling thread for the query it last looked it up for, see FlowThreadTracker::SetActiveEdge
 struct ActiveEdgeCache {
+	//! 0 until the thread looks up a slot, since generations start at 1
 	uint64_t generation = 0;
 	shared_ptr<atomic<idx_t>> slot;
 };
@@ -28,6 +30,7 @@ const FlowThreadTracker::CpuClock &FlowThreadTracker::CpuClock::Current() {
 	thread_local const CpuClock clock = []() {
 		CpuClock resolved;
 #if defined(__APPLE__)
+		// Unlike mach_thread_self, pthread_mach_thread_np adds no reference to the port, so there is no port to release
 		auto port = pthread_mach_thread_np(pthread_self());
 		uint64_t tid = 0;
 		if (port != MACH_PORT_NULL && pthread_threadid_np(nullptr, &tid) == 0) {
@@ -86,6 +89,8 @@ void FlowThreadTracker::Begin() {
 void FlowThreadTracker::End() {
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	tracking = false;
+	// Steps still running are left unaccounted: their threads may exit once untracked, so Capture must not read their
+	// clocks anymore
 	for (auto &thread : threads) {
 		thread.step_depth = 0;
 		thread.active_edge->store(DConstants::INVALID_INDEX, std::memory_order_relaxed);
@@ -110,6 +115,7 @@ void FlowThreadTracker::TaskStart() {
 	if (!tracking.load(std::memory_order_relaxed)) {
 		return;
 	}
+	// Read the clock before taking the lock, to keep the section that other workers wait on short
 	auto &clock = CpuClock::Current();
 	uint64_t now_cpu_ns = 0;
 	auto now_cpu_known = clock.TryReadCpuNanos(now_cpu_ns);
@@ -133,6 +139,7 @@ void FlowThreadTracker::TaskStart() {
 		thread->step_start_cpu_known = now_cpu_known;
 		thread->active_edge->store(DConstants::INVALID_INDEX, std::memory_order_relaxed);
 	}
+	// The thread may have executed a step of another query since it last looked up its slot
 	CacheActiveEdgeSlot(thread);
 }
 
@@ -148,6 +155,7 @@ void FlowThreadTracker::TaskStop() {
 		return;
 	}
 	auto thread = Find(ThreadUtil::GetThreadId());
+	// The step may have started before tracking began
 	if (!thread || thread->step_depth == 0 || --thread->step_depth > 0) {
 		return;
 	}
@@ -178,6 +186,7 @@ void FlowThreadTracker::Capture(FlowFrame &frame) const {
 		thread_frame.os_thread_id = thread.clock.os_thread_id;
 		thread_frame.cpu_time_ns = thread.finished_cpu_ns;
 		thread_frame.running = thread.step_depth > 0;
+		// A running thread needs the lock to finish its step, so it cannot exit while its clock is read here
 		uint64_t now_cpu_ns = 0;
 		if (thread_frame.running && thread.step_start_cpu_known && thread.clock.TryReadCpuNanos(now_cpu_ns) &&
 		    now_cpu_ns >= thread.step_start_cpu_ns) {

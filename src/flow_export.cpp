@@ -25,6 +25,7 @@ void AddOptString(JSONWriter &w, JSONMutableValue &obj, const char *key, const s
 	obj.Add(key, value.empty() ? w.CreateNull() : w.CreateString(value));
 }
 
+//! JSON has no NaN or infinity, which are written as null
 void AddFiniteDouble(JSONWriter &w, JSONMutableValue &obj, const char *key, double value) {
 	obj.Add(key, std::isfinite(value) ? w.CreateDouble(value) : w.CreateNull());
 }
@@ -177,6 +178,8 @@ void FlowJsonlWriter::WriteFrame(const FlowQueryRecord &record, idx_t frame_inde
 
 void FlowJsonlWriter::WriteLine(string json) {
 	if (escape_script) {
+		// '<' only appears inside JSON strings, where \u003c is the same character, so escaping it keeps the data from
+		// closing the script element, whatever the query or the plan quote
 		json = StringUtil::Replace(std::move(json), "<", "\\u003c");
 	}
 	json += '\n';

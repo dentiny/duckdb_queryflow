@@ -120,8 +120,11 @@ void StatusFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 struct FlowBindData : public TableFunctionData {
 	shared_ptr<FlowHistoryStore> history;
 	shared_ptr<FlowSampler> sampler;
+	//! Prefix of the error messages for export functions
 	const char *function_name = nullptr;
+	//! Only report or export this query, all queries if invalid
 	optional_idx query_id;
+	//! Columns of the terminal the progress lines are rendered for
 	idx_t width = 80;
 	string path;
 	bool include_sql = false;
@@ -136,14 +139,19 @@ struct FlowBindData : public TableFunctionData {
 	}
 };
 
+//! Scan position over the retained queries, resumed by every call of the table function
 struct FlowHistoryState : public GlobalTableFunctionState {
 	vector<shared_ptr<const FlowQueryRecord>> records;
 	idx_t record_offset = 0;
+	//! Plan or frame of the current record, for the functions listing the nodes or edges of plans or frames
 	idx_t group_offset = 0;
+	//! Frame of the current record, or node or edge of the current plan or frame
 	idx_t item_offset = 0;
+	//! The frames of the current record up to the current one, for query_flow_progress_lines
 	FlowProgressWindow window;
 };
 
+//! Binds the optional query_id argument shared by the history functions
 unique_ptr<FunctionData> BindHistoryData(TableFunctionBindInput &input) {
 	auto bind = make_uniq<FlowBindData>();
 	bind->history = input.info->Cast<FlowFunctionInfo>().history;
@@ -182,6 +190,8 @@ Value ThreadFramesValue(const vector<FlowThreadFrame> &threads) {
 	return Value::LIST(ThreadFrameType(), std::move(values));
 }
 
+//! Emits a row per item of every group of the retained queries, where GET_GROUPS returns the groups of a record (its
+//! plans or frames), GET_ITEMS the items of a group (nodes or edges) and EMIT_ROW appends one item to the output
 template <class GET_GROUPS, class GET_ITEMS, class EMIT_ROW>
 void ScanNestedItems(FlowHistoryState &state, GET_GROUPS get_groups, GET_ITEMS get_items, EMIT_ROW emit_row) {
 	idx_t count = 0;
@@ -410,10 +420,12 @@ void EdgeFramesFunction(ClientContext &context, TableFunctionInput &data_p, Data
 
 struct FlowActiveState : public GlobalTableFunctionState {
 	vector<FlowActiveQuery> queries;
+	//! When the queries were listed, on the TimePoint monotonic clock
 	TimePoint now;
 	idx_t offset = 0;
 };
 
+//! Growth of a cumulative counter per second between two frames, NULL if it cannot be computed
 Value RatePerSecond(uint64_t latest, uint64_t previous, double seconds) {
 	if (seconds <= 0 || latest < previous) {
 		return Value(LogicalType::DOUBLE);
@@ -503,6 +515,7 @@ void ActiveFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 // query_flow_sparkline() & query_flow_progress_lines()
 //===--------------------------------------------------------------------===//
 
+//! Scales the bars to the largest value of each list, or to the max argument
 void SparklineFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto lists = args.data[0].Values<VectorListType<double>>();
 	auto has_max = args.ColumnCount() > 1;
@@ -587,6 +600,7 @@ void ProgressLinesFunction(ClientContext &context, TableFunctionInput &data_p, D
 		}
 		auto &frame = record.frames[state.item_offset];
 		state.window.Add(FlowProgressSample::FromFrame(frame));
+		// The threads that executed tasks of the query so far, the waveform of the live line uses the thread count
 		auto line = FlowProgressLine::Render(frame.progress_percentage, frame.elapsed_ms, state.window,
 		                                     frame.threads.size(), bind_data.width, false);
 		output.data[0].Append(NullableId(record.query_id));
@@ -606,6 +620,7 @@ void ProgressLinesFunction(ClientContext &context, TableFunctionInput &data_p, D
 // query_flow_export_jsonl() & query_flow_export_html()
 //===--------------------------------------------------------------------===//
 
+//! Binds the arguments shared by the export functions: the path, the optional query_id and include_sql
 unique_ptr<FunctionData> BindExportData(TableFunctionBindInput &input) {
 	auto &info = input.info->Cast<FlowFunctionInfo>();
 	if (input.inputs[0].IsNull()) {
@@ -626,6 +641,8 @@ unique_ptr<FunctionData> BindExportData(TableFunctionBindInput &input) {
 	return std::move(bind);
 }
 
+//! The queries to export, oldest first. Throws if the requested query is not in the history, before the file is
+//! opened, which truncates it
 vector<shared_ptr<const FlowQueryRecord>> SelectExportRecords(const FlowBindData &bind_data) {
 	auto records = FilterRecords(*bind_data.history, bind_data.query_id);
 	if (bind_data.query_id.IsValid() && records.empty()) {
