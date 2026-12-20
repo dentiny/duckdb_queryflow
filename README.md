@@ -44,17 +44,18 @@ To run the extension code, simply start the shell with `./build/release/duckdb`.
 | `query_flow_sample_ms` | global | `100` | Sampling interval in milliseconds, at least `10` |
 | `query_flow_max_history` | global | `64` | Number of queries kept in the history, at least `1` |
 | `query_flow_track_bytes` | session or global | `false` | Whether taps also count the bytes flowing along each edge |
+| `query_flow_progress_bar` | session or global | `true` | Whether observed queries print the [progress line](#progress-lines) instead of the progress bar |
 
 `query_flow_status()` reports the effective configuration:
 ```
 D SET query_flow_mode = 'observe';
 D SELECT * FROM query_flow_status();
-┌─────────┬─────────┬───────────┬─────────────┬─────────────┐
-│  mode   │ enabled │ sample_ms │ max_history │ track_bytes │
-│ varchar │ boolean │   int64   │    int64    │   boolean   │
-├─────────┼─────────┼───────────┼─────────────┼─────────────┤
-│ observe │ true    │       100 │          64 │ false       │
-└─────────┴─────────┴───────────┴─────────────┴─────────────┘
+┌─────────┬─────────┬───────────┬─────────────┬─────────────┬──────────────┐
+│  mode   │ enabled │ sample_ms │ max_history │ track_bytes │ progress_bar │
+│ varchar │ boolean │   int64   │    int64    │   boolean   │   boolean    │
+├─────────┼─────────┼───────────┼─────────────┼─────────────┼──────────────┤
+│ observe │ true    │       100 │          64 │ false       │ true         │
+└─────────┴─────────┴───────────┴─────────────┴─────────────┴──────────────┘
 ```
 
 ### Query history
@@ -223,6 +224,13 @@ also returned as the `cpu_cores`, `rows_per_second` and `file_read_bytes_per_sec
 from the progress bar, so they stay 0 unless `enable_progress_bar` is on. When the fields do not fit, the least
 important are dropped first: the bar, the memory, the spill and read rates, the row rate, the elapsed time, the CPU, and
 finally the stage is shortened.
+
+With `query_flow_progress_bar` on when an observed query begins, its statements print this line live, in place of
+DuckDB's progress bar, wherever DuckDB would print the bar: when `enable_progress_bar` and `enable_progress_bar_print`
+are on, once the statement ran for `progress_bar_time` milliseconds. The line fits the terminal, is redrawn at most
+every 100 ms from the latest frame, and is printed once more with the `Finished` stage when the statement ends. It is
+colored unless the `NO_COLOR` environment variable is set, and nothing is printed when stdout is not a terminal.
+Unobserved queries keep DuckDB's progress bar.
 
 `query_flow_sparkline(values[, max])` draws the bars of the waveform for any list of numbers, two bars per Braille
 character, from 0 to 4 dots high, with `max` (by default the largest value) as a full bar:

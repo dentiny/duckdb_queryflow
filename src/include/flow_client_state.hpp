@@ -5,6 +5,7 @@
 #include "flow_sampler.hpp"
 #include "flow_thread_tracker.hpp"
 
+#include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/planner/extension_callback.hpp"
 
@@ -35,6 +36,10 @@ public:
 private:
 	//! Stops observing the query of the context and returns its record, or null if the sampler did not observe it
 	unique_ptr<FlowQueryRecord> StopObserving(ClientContext &context);
+	//! Makes the statements of the query print a FlowProgressDisplay as their progress bar, until
+	//! RestoreProgressDisplay puts back the display of the connection
+	void InstallProgressDisplay(ClientContext &context);
+	void RestoreProgressDisplay(ClientContext &context);
 
 	shared_ptr<FlowHistoryStore> history;
 	shared_ptr<FlowSampler> sampler;
@@ -46,6 +51,9 @@ private:
 	FlowMode observed_mode = FlowMode::OFF;
 	//! Whether the taps of the observed query count bytes, fixed when it began like observed_mode
 	bool observed_track_bytes = false;
+	//! Set while a FlowProgressDisplay is installed, with the display it replaced, null for DuckDB's default
+	bool display_installed = false;
+	progress_bar_display_create_func_t replaced_display_create_func;
 };
 
 //! Attaches a FlowClientState to every connection opened after the extension is loaded

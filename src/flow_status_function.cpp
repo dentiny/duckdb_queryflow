@@ -17,7 +17,7 @@ unique_ptr<FunctionData> FlowStatusBind(ClientContext &context, TableFunctionBin
                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	D_ASSERT(names.empty());
 	D_ASSERT(return_types.empty());
-	constexpr idx_t COLUMN_COUNT = 5;
+	constexpr idx_t COLUMN_COUNT = 6;
 	names.reserve(COLUMN_COUNT);
 	return_types.reserve(COLUMN_COUNT);
 
@@ -30,6 +30,8 @@ unique_ptr<FunctionData> FlowStatusBind(ClientContext &context, TableFunctionBin
 	names.emplace_back("max_history");
 	return_types.emplace_back(LogicalType::BIGINT);
 	names.emplace_back("track_bytes");
+	return_types.emplace_back(LogicalType::BOOLEAN);
+	names.emplace_back("progress_bar");
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	return nullptr;
 }
@@ -51,6 +53,7 @@ void FlowStatusFunction(ClientContext &context, TableFunctionInput &data_p, Data
 	output.data[2].Append(Value::BIGINT(config.sample_ms));
 	output.data[3].Append(Value::BIGINT(config.max_history));
 	output.data[4].Append(Value::BOOLEAN(config.track_bytes));
+	output.data[5].Append(Value::BOOLEAN(config.progress_bar));
 }
 
 } // namespace

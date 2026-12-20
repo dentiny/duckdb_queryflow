@@ -1,0 +1,180 @@
+# name: test/sql/query_flow_progress_bar.test
+# description: With query_flow_progress_bar, observed queries print the progress line in place of DuckDB's progress
+# bar. It only prints to a terminal, so here it checks that queries of every kind still return their results and are
+# recorded, whether the line is on or off, failing queries included
+# group: [sql]
+
+require duckdb_query_flow
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+query I
+SELECT progress_bar FROM query_flow_status();
+----
+true
+
+statement error
+SET query_flow_progress_bar = NULL;
+----
+query_flow_progress_bar cannot be NULL
+
+# Every statement creates its progress bar, shown at once
+statement ok
+SET enable_progress_bar = true;
+
+statement ok
+SET enable_progress_bar_print = true;
+
+statement ok
+SET progress_bar_time = 0;
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 97 AS g, 'v' || (range % 1000) AS s FROM range(300000);
+
+statement ok
+CREATE TABLE d AS SELECT range AS g, 'group' || range AS name FROM range(97);
+
+# The query that ended last, skipping the queries checking it, which are recorded as well
+statement ok
+CREATE MACRO previous_query_id() AS (
+	SELECT max(query_id) FROM query_flow_history() WHERE query NOT LIKE '%query_flow%' AND query NOT LIKE '%previous_query%'
+);
+
+statement ok
+CREATE MACRO previous_query_summary() AS TABLE
+SELECT h.status, f.stage
+FROM query_flow_history() h
+JOIN query_flow_frames() f ON f.query_id = h.query_id
+WHERE h.query_id = previous_query_id()
+  AND f.frame_index = (SELECT max(frame_index) FROM query_flow_frames() WHERE query_id = previous_query_id());
+
+foreach mode observe tap
+
+foreach progress_bar true false
+
+statement ok
+SET query_flow_mode = '${mode}';
+
+statement ok
+SET query_flow_progress_bar = ${progress_bar};
+
+query I
+SELECT progress_bar FROM query_flow_status();
+----
+${progress_bar}
+
+# Aggregate
+query II
+SELECT count(*), sum(i) FROM t;
+----
+300000	44999850000
+
+query II
+SELECT * FROM previous_query_summary();
+----
+SUCCEEDED	Finished
+
+# Grouped aggregate over a hash join
+query III
+SELECT d.name, count(*), sum(t.i) FROM t JOIN d USING (g) WHERE d.g IN (0, 96) GROUP BY d.name ORDER BY d.name;
+----
+group0	3093	463832466
+group96	3092	463829374
+
+# Sort with a limit
+query II
+SELECT i, s FROM t ORDER BY s DESC, i DESC LIMIT 2;
+----
+299999	v999
+298999	v999
+
+# Window
+query I
+SELECT max(r) FROM (SELECT row_number() OVER (PARTITION BY g ORDER BY i) AS r FROM t);
+----
+3093
+
+# Materialized CTE scanned twice
+query I
+WITH c AS MATERIALIZED (SELECT g, count(*) AS n FROM t GROUP BY g) SELECT (SELECT sum(n) FROM c) + (SELECT count(*) FROM c);
+----
+300097
+
+# Recursive CTE
+query I
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 1000) SELECT sum(n) FROM r;
+----
+500500
+
+# Writing to a table
+statement ok
+CREATE OR REPLACE TABLE w AS SELECT g, sum(i) AS total FROM t GROUP BY g;
+
+query I
+SELECT sum(total) FROM w;
+----
+44999850000
+
+# A failing query ends its line too, and the next queries still run
+statement error
+SELECT count(CASE WHEN i = 299999 THEN error('boom') END) FROM t;
+----
+boom
+
+query I
+SELECT status FROM query_flow_history() WHERE query_id = previous_query_id();
+----
+FAILED
+
+query I
+SELECT count(DISTINCT s) FROM t;
+----
+1000
+
+endloop
+
+endloop
+
+# Without DuckDB's progress bar, nothing is printed and the queries are unaffected
+statement ok
+SET query_flow_progress_bar = true;
+
+statement ok
+SET enable_progress_bar_print = false;
+
+query I
+SELECT count(*) FROM t WHERE s = 'v7';
+----
+300
+
+statement ok
+SET enable_progress_bar = false;
+
+query I
+SELECT count(*) FROM t WHERE s = 'v7';
+----
+300
+
+query II
+SELECT * FROM previous_query_summary();
+----
+SUCCEEDED	Finished
+
+# Unobserved queries keep DuckDB's progress bar
+statement ok
+SET enable_progress_bar = true;
+
+statement ok
+SET enable_progress_bar_print = true;
+
+statement ok
+SET query_flow_mode = 'off';
+
+query I
+SELECT count(*) FROM t WHERE s = 'v7';
+----
+300

@@ -220,8 +220,14 @@ string FlowProgressLine::Sparkline(const vector<double> &values, double max) {
 
 idx_t FlowProgressLine::Width(const string &text) {
 	idx_t width = 0;
-	for (auto c : text) {
-		if ((static_cast<uint8_t>(c) & 0xC0) != 0x80) {
+	for (idx_t i = 0; i < text.size(); i++) {
+		if (text[i] == '\033') {
+			// An escape sequence ends with its first letter
+			while (i + 1 < text.size() && !StringUtil::CharacterIsAlpha(text[i + 1])) {
+				i++;
+			}
+			i++;
+		} else if ((static_cast<uint8_t>(text[i]) & 0xC0) != 0x80) {
 			width++;
 		}
 	}
