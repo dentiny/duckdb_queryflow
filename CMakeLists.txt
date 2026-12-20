@@ -12,7 +12,26 @@ set(CMAKE_CXX_STANDARD
     CACHE STRING "C++ standard to enforce")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-include_directories(src/include)
+set(FRONTEND_DIR ${CMAKE_CURRENT_SOURCE_DIR}/frontend)
+set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(FLOW_HTML_TEMPLATE_INC ${GENERATED_DIR}/flow_html_template.inc)
+
+add_custom_command(
+  OUTPUT ${FLOW_HTML_TEMPLATE_INC}
+  COMMAND
+    ${CMAKE_COMMAND} -DHTML_FILE=${FRONTEND_DIR}/index.html
+    -DCSS_FILE=${FRONTEND_DIR}/styles.css -DJS_FILE=${FRONTEND_DIR}/app.js
+    -DOUTPUT_FILE=${FLOW_HTML_TEMPLATE_INC} -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_frontend.cmake
+  DEPENDS ${FRONTEND_DIR}/index.html ${FRONTEND_DIR}/styles.css
+          ${FRONTEND_DIR}/app.js
+          ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_frontend.cmake
+  COMMENT "Embedding frontend assets into flow_html_template.inc"
+  VERBATIM)
+
+add_custom_target(${TARGET_NAME}_frontend DEPENDS ${FLOW_HTML_TEMPLATE_INC})
+
+include_directories(src/include ${GENERATED_DIR})
 
 set(EXTENSION_SOURCES
     src/duckdb_query_flow_extension.cpp
@@ -32,6 +51,13 @@ set(EXTENSION_SOURCES
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
+
+if(TARGET ${EXTENSION_NAME})
+  add_dependencies(${EXTENSION_NAME} ${TARGET_NAME}_frontend)
+endif()
+if(TARGET ${LOADABLE_EXTENSION_NAME})
+  add_dependencies(${LOADABLE_EXTENSION_NAME} ${TARGET_NAME}_frontend)
+endif()
 
 install(
   TARGETS ${EXTENSION_NAME}
