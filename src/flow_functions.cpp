@@ -839,8 +839,10 @@ void RegisterFlowFunctions(ExtensionLoader &loader, shared_ptr<FlowHistoryStore>
 	ScalarFunctionSet sparkline("query_flow_sparkline");
 	sparkline.AddFunction(
 	    ScalarFunction({LogicalType::LIST(LogicalType::DOUBLE)}, LogicalType::VARCHAR, SparklineFunction));
-	sparkline.AddFunction(ScalarFunction({LogicalType::LIST(LogicalType::DOUBLE), LogicalType::DOUBLE},
-	                                     LogicalType::VARCHAR, SparklineFunction));
+	ScalarFunction sparkline_with_max({LogicalType::LIST(LogicalType::DOUBLE), LogicalType::DOUBLE},
+	                                  LogicalType::VARCHAR, SparklineFunction);
+	sparkline_with_max.SetFallible();
+	sparkline.AddFunction(std::move(sparkline_with_max));
 	loader.RegisterFunction(sparkline);
 
 	TableFunctionSet progress_lines("query_flow_progress_lines");

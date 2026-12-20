@@ -30,9 +30,12 @@ SELECT sum(i) FROM t WHERE g = 1;
 ----
 4996000
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 query III
 SELECT count(*) > 0, count(*) FILTER (WHERE tapped), count(*) FILTER (WHERE NOT tapped) > 0
-FROM query_flow_plan_edges(last_qid()) WHERE kind = 'child';
+FROM query_flow_plan_edges(getvariable('qid')) WHERE kind = 'child';
 ----
 true	0	true
 
@@ -45,8 +48,11 @@ SELECT sum(i) FROM t WHERE g = 1;
 ----
 4996000
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 query I
-SELECT count(*) FILTER (WHERE tapped) > 0 FROM query_flow_plan_edges(last_qid()) WHERE kind = 'child';
+SELECT count(*) FILTER (WHERE tapped) > 0 FROM query_flow_plan_edges(getvariable('qid')) WHERE kind = 'child';
 ----
 true
 
@@ -108,8 +114,11 @@ analyzed_plan	<!REGEX>:[\s\S]*QUERY_FLOW_TAP[\s\S]*
 statement ok
 PREPARE kept AS SELECT sum(range) FROM range(100);
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 query I
-SELECT count(*) FILTER (WHERE tapped) FROM query_flow_plan_edges(last_qid());
+SELECT count(*) FILTER (WHERE tapped) FROM query_flow_plan_edges(getvariable('qid'));
 ----
 0
 
@@ -124,10 +133,13 @@ SELECT count(*) FROM t WHERE g = 1;
 ----
 1000
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 query IIII
 WITH f AS (
-	SELECT * FROM query_flow_edge_frames(last_qid())
-	WHERE frame_index = (SELECT max(frame_index) FROM query_flow_frames(last_qid()))
+	SELECT * FROM query_flow_edge_frames(getvariable('qid'))
+	WHERE frame_index = (SELECT max(frame_index) FROM query_flow_frames(getvariable('qid')))
 )
 SELECT count(*) > 0, max(row_count), count(*) FILTER (WHERE row_count > 0 AND chunk_count = 0), count(byte_count)
 FROM f;
@@ -152,10 +164,13 @@ SET query_flow_track_bytes = true;
 statement ok
 SELECT * FROM b;
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 query II
 SELECT max(row_count), max(byte_count)
-FROM query_flow_edge_frames(last_qid())
-WHERE frame_index = (SELECT max(frame_index) FROM query_flow_frames(last_qid()));
+FROM query_flow_edge_frames(getvariable('qid'))
+WHERE frame_index = (SELECT max(frame_index) FROM query_flow_frames(getvariable('qid')));
 ----
 100	4300
 
@@ -169,12 +184,15 @@ CREATE TABLE big AS SELECT range AS i FROM range(1000000);
 statement ok
 SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 # Running threads are attributed to tapped edges, never in final frame, and stage names the operator pipeline
 query IIII
 WITH frames AS (
 	SELECT frame_index, statement_index, split_part(stage, ',', 1) AS stage, threads,
 	       frame_index = max(frame_index) OVER () AS is_final
-	FROM query_flow_frames(last_qid())
+	FROM query_flow_frames(getvariable('qid'))
 ),
 ft AS (
 	SELECT frame_index, statement_index, is_final, unnest(threads) AS th FROM frames
@@ -194,9 +212,12 @@ SET query_flow_mode = 'observe';
 statement ok
 SELECT count(*) FROM big WHERE md5(i::VARCHAR) < '1';
 
+statement ok
+SET VARIABLE qid = last_qid();
+
 query II
 WITH frames AS (
-	SELECT split_part(stage, ',', 1) AS stage, threads FROM query_flow_frames(last_qid())
+	SELECT split_part(stage, ',', 1) AS stage, threads FROM query_flow_frames(getvariable('qid'))
 )
 SELECT (SELECT count(*) FROM (SELECT unnest(threads) AS th FROM frames) WHERE th.active_edge_id IS NOT NULL),
        count(*) FILTER (WHERE stage NOT IN ('Planning', 'Executing', 'Idle', 'Finished'))

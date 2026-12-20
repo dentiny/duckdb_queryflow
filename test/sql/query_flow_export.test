@@ -63,10 +63,15 @@ statement ok
 SET VARIABLE qid = (SELECT max(query_id) FROM query_flow_history() WHERE query LIKE '%alert(1)%');
 
 # JSONL export: redacted by default, SQL included on request
+statement ok
+CREATE TEMP TABLE exported_redacted AS
+SELECT * FROM query_flow_export_jsonl('__TEST_DIR__/redacted.jsonl', getvariable('qid'));
+
 query III
-SELECT query_count, line_count = 1 + (SELECT count(*) FROM query_flow_frames(getvariable('qid'))),
+SELECT query_count,
+       line_count = 1 + (SELECT count(*) FROM query_flow_frames(getvariable('qid'))),
        byte_count = (SELECT size FROM read_blob('__TEST_DIR__/redacted.jsonl'))
-FROM query_flow_export_jsonl('__TEST_DIR__/redacted.jsonl', getvariable('qid'));
+FROM exported_redacted;
 ----
 1	true	true
 
