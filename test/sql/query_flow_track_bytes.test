@@ -24,10 +24,16 @@ FROM range(5000);
 statement ok
 CREATE TABLE k AS SELECT range * 3 AS id, 'key' || range AS label FROM range(1000);
 
+# The query that ended last, skipping the queries checking it, which are recorded as well
+statement ok
+CREATE MACRO previous_query_id() AS (
+	SELECT max(query_id) FROM query_flow_history() WHERE query NOT LIKE '%query_flow%' AND query NOT LIKE '%previous_query%'
+);
+
 # Rows and bytes of the tapped edges in the final frame of the query that ended last
 statement ok
 CREATE MACRO previous_query_final_edges() AS TABLE
-WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history())
+WITH previous AS (SELECT previous_query_id() AS query_id)
 SELECT e.producer_node_id, e.consumer_node_id, f.row_count, f.byte_count
 FROM query_flow_edge_frames() f
 JOIN query_flow_plan_edges() e
@@ -143,7 +149,7 @@ query I
 SELECT count(*) FROM (
 	SELECT byte_count < lag(byte_count) OVER (PARTITION BY statement_index, edge_id ORDER BY frame_index) AS decreased
 	FROM query_flow_edge_frames()
-	WHERE query_id = (SELECT max(query_id) FROM query_flow_history())
+	WHERE query_id = previous_query_id()
 )
 WHERE decreased;
 ----
@@ -159,6 +165,6 @@ SELECT count(*) FROM b WHERE s IS NOT NULL;
 3750
 
 query I
-SELECT count(byte_count) FROM query_flow_edge_frames() WHERE query_id = (SELECT max(query_id) FROM query_flow_history());
+SELECT count(byte_count) FROM query_flow_edge_frames() WHERE query_id = previous_query_id();
 ----
 0

@@ -209,6 +209,27 @@ spilled (`, Spilling 3.0 MB/s`) at since then, if it did.
 SELECT frame_index, elapsed_ms, stage FROM query_flow_frames(42);
 ```
 
+### Progress lines
+`query_flow_progress_lines([query_id], width := 80)` replays, for every frame, the one-line dashboard of the statement
+as a terminal `width` columns wide would show it:
+```
+ 42% ▕████████▍           ▏ │ Join #2 [Build] │ cpu ⣿⣿⣶⣶⣤⣤⣿⣿ 3.9/4 │ 1.2M rows/s │ read 85.3 MB/s │ mem 1.5 GB │ 12.3s
+```
+It shows the progress, the stage, a waveform of the CPU cores busy during the last 16 intervals between frames next to
+the cores busy over the last second out of the threads of the query, the rows processed per second over the last
+second, the file read rate and the spilled bytes when there are any, the buffer pool memory and the elapsed time. The
+rates over the last second interpolate the counters at the start of the second between the frames around it, and are
+also returned as the `cpu_cores`, `rows_per_second` and `file_read_bytes_per_second` columns. The rows processed come
+from the progress bar, so they stay 0 unless `enable_progress_bar` is on. When the fields do not fit, the least
+important are dropped first: the bar, the memory, the spill and read rates, the row rate, the elapsed time, the CPU, and
+finally the stage is shortened.
+
+`query_flow_sparkline(values[, max])` draws the bars of the waveform for any list of numbers, two bars per Braille
+character, from 0 to 4 dots high, with `max` (by default the largest value) as a full bar:
+```sql
+SELECT query_flow_sparkline(list(running_thread_count ORDER BY frame_index), 4) FROM query_flow_frames(42);
+```
+
 ## Running the tests
 Different tests can be created for DuckDB extensions. The primary way of testing DuckDB extensions should be the SQL tests in `./test/sql`. These SQL tests can be run using:
 ```sh
