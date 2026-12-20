@@ -261,6 +261,11 @@ replays it offline, and returns the `query_count` and `byte_count` it wrote. The
 - The plan is drawn as a DAG whose edges widen with their throughput, in bytes per second when bytes are tracked and
   rows per second otherwise, on a log scale. Build sides of joins and edges without a tap are told apart.
 - The operator named by the current stage is highlighted, with the number of threads running in it.
+- Charts below the plan share the time axis of the query: the buffer pool in use with the bytes spilled, the CPU
+  cores spent on the query against its thread count, and a heatmap of the CPU of every thread. Each frame holds its
+  values over the interval since the frame before it. Flatlines, stretches of at least five sample periods and 2% of
+  the query where at most one thread is busy (half a core or more), are outlined. Sampling gaps, frames further apart
+  than 1.5 sample periods, are hatched rather than interpolated. Clicking or dragging on the charts moves to the frame at that time.
 - Play, pause, the speed and the slider move through the frames, as do space and the arrow keys. The side panel shows
   the frame, and the counters and ratios of the operator clicked.
 - With several queries, a selector picks the one to replay.
