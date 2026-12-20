@@ -9,6 +9,7 @@
 #include "flow_history.hpp"
 #include "flow_history_function.hpp"
 #include "flow_optimizer.hpp"
+#include "flow_profiler_renderer.hpp"
 #include "flow_progress_function.hpp"
 #include "flow_sampler.hpp"
 #include "flow_status_function.hpp"
@@ -35,6 +36,7 @@ void LoadInternal(ExtensionLoader &loader) {
 		FlowExtensionCallback::Attach(*connection, history, sampler);
 	}
 	RegisterFlowOptimizer(config);
+	FlowProfilerRenderer::Register(config);
 
 	RegisterFlowStatusFunction(loader);
 	RegisterFlowHistoryFunctions(loader, history);

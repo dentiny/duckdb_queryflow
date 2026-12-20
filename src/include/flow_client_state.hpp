@@ -33,6 +33,13 @@ public:
 	//! observed, and taps the plan if it is observed in tap mode
 	void PlanOptimized(ClientContext &context, LogicalOperator &plan);
 
+	//! A copy of the record of the observed query as sampled so far, closed by a frame captured now, or null if the
+	//! query of the connection is not observed. Its status stays RUNNING
+	unique_ptr<FlowQueryRecord> SnapshotObservedQuery(ClientContext &context);
+	//! Once the observed query ends, writes the page of FlowHtmlExporter replaying it to path, replacing the page
+	//! rendered there from a snapshot while the query was still running. No-op if no query is observed
+	void WritePageOnQueryEnd(string path, bool include_sql);
+
 private:
 	//! Stops observing the query of the context and returns its record, or null if the sampler did not observe it
 	unique_ptr<FlowQueryRecord> StopObserving(ClientContext &context);
@@ -51,6 +58,9 @@ private:
 	FlowMode observed_mode = FlowMode::OFF;
 	//! Whether the taps of the observed query count bytes, fixed when it began like observed_mode
 	bool observed_track_bytes = false;
+	//! Set by WritePageOnQueryEnd for the observed query, empty if no page is written when it ends
+	string profile_page_path;
+	bool profile_page_include_sql = false;
 	//! Set while a FlowProgressDisplay is installed, with the display it replaced, null for DuckDB's default
 	bool display_installed = false;
 	progress_bar_display_create_func_t replaced_display_create_func;

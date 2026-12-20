@@ -2,6 +2,8 @@
 
 #include "flow_jsonl_writer.hpp"
 
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 
 namespace duckdb {
@@ -43,6 +45,15 @@ void FlowHtmlExporter::Write(WriteStream &out, const vector<shared_ptr<const Flo
 		writer.WriteQuery(*record);
 	}
 	FlowHtmlTemplate::WriteTail(out);
+}
+
+idx_t FlowHtmlExporter::WriteFile(ClientContext &context, const string &path,
+                                  const vector<shared_ptr<const FlowQueryRecord>> &records, bool include_sql) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	BufferedFileWriter file(fs, path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW, context);
+	Write(file, records, include_sql);
+	file.Close();
+	return file.GetTotalWritten();
 }
 
 } // namespace duckdb

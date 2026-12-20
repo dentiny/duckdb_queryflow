@@ -1,0 +1,284 @@
+# name: test/sql/query_flow_profiler_html.test
+# description: the flow_html profiler format renders the query flow replay page through DuckDB's own profiling:
+# PRAGMA enable_profiling = 'flow_html' saves the page of every profiled query to profiling_output, and
+# EXPLAIN ANALYZE (FORMAT flow_html) returns the page of the query it runs
+# group: [sql]
+
+require duckdb_query_flow
+
+require json
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+SET GLOBAL query_flow_max_history = 1000;
+
+# The page, the trace it embeds as written, and that trace with '<' unescaped
+statement ok
+CREATE MACRO html_trace(path) AS TABLE
+SELECT content,
+       split_part(split_part(content, '<script type="application/x-ndjson" id="query-flow-trace">' || chr(10), 2), '</script>', 1) AS raw_trace,
+       replace(raw_trace, '\u003c', '<') AS trace
+FROM read_text(path);
+
+# The lines of the embedded trace, numbered from 1, unescaped
+statement ok
+CREATE MACRO html_trace_lines(path) AS TABLE
+SELECT line_number, replace(line, '\u003c', '<') AS line
+FROM (
+	SELECT generate_subscripts(lines, 1) AS line_number, unnest(lines) AS line
+	FROM (SELECT string_split(rtrim(raw_trace, chr(10)), chr(10)) AS lines FROM html_trace(path) WHERE raw_trace <> '')
+);
+
+# The page is a whole document, the trace element is there, and only the two scripts of the page end
+statement ok
+CREATE MACRO html_page_checks(path) AS TABLE
+SELECT starts_with(content, '<!DOCTYPE html>') AND ends_with(content, '</html>' || chr(10)) AS well_formed,
+       contains(content, '<script type="application/x-ndjson" id="query-flow-trace">') AS has_trace,
+       (length(content) - length(replace(content, '</script>', ''))) // length('</script>') AS script_ends,
+       NOT contains(raw_trace, '<') AS trace_escaped
+FROM html_trace(path);
+
+# The query line of the page, and the number and stage of its frames
+statement ok
+CREATE MACRO page_query(path) AS TABLE
+SELECT (SELECT line FROM html_trace_lines(path) WHERE line_number = 1) AS query_line,
+       (SELECT count(*) FROM html_trace_lines(path) WHERE line->>'type' = 'query') AS query_count,
+       (SELECT count(*) FROM html_trace_lines(path) WHERE line->>'type' = 'frame') AS frame_count,
+       (SELECT line->>'stage' FROM html_trace_lines(path) WHERE line->>'type' = 'frame' ORDER BY line_number DESC LIMIT 1) AS last_stage;
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 97 AS g, 'v' || (range % 1000) AS s FROM range(300000);
+
+statement ok
+CREATE TABLE d AS SELECT range AS g, 'group' || range AS name FROM range(97);
+
+# The format is registered, and a plan that did not run has nothing to replay
+statement error
+EXPLAIN (FORMAT flow_html) SELECT 42;
+----
+The flow_html format replays a query that ran
+
+# The page of EXPLAIN ANALYZE is rendered from the observation of the query, which query_flow_mode turns on
+statement error
+EXPLAIN ANALYZE (FORMAT flow_html) SELECT g, count(*) FROM t GROUP BY g;
+----
+the query is not observed: SET query_flow_mode = 'tap' or 'observe' first
+
+# The core requires profiling_output to have the extension of the format
+statement ok
+PRAGMA enable_profiling = 'flow_html';
+
+statement error
+PRAGMA profiling_output = '__TEST_DIR__/profile.html';
+----
+must either have the same file extension as the profiling output type (flow_html)
+
+# The settings of the format are checked when they are set
+statement error
+SET profiling_renderer_settings = MAP {'include_sql': 'maybe'};
+----
+include_sql of the flow_html format must be a boolean, got 'maybe'
+
+# Printed rather than saved, the profile is a hint to save the page, and the query runs
+query I
+SELECT count(*) FROM t WHERE g = 3;
+----
+3093
+
+statement ok
+PRAGMA disable_profiling;
+
+# A join with an aggregate, profiled while query_flow_mode is off: the query is observed in tap mode for its profile,
+# and the SQL, which quotes markup that would end the script holding the trace, is left out by default
+statement ok
+PRAGMA enable_profiling = 'flow_html';
+
+statement ok
+PRAGMA profiling_output = '__TEST_DIR__/join.flow_html';
+
+query II
+SELECT d.name, count(*) FROM t JOIN d USING (g)
+WHERE t.s <> '</script><script>alert(1)</script>' AND d.g < 2 GROUP BY d.name ORDER BY d.name;
+----
+group0	3093
+group1	3093
+
+statement ok
+PRAGMA disable_profiling;
+
+statement ok
+SET VARIABLE qid = (SELECT max(query_id) FROM query_flow_history() WHERE query LIKE 'SELECT d.name, count(*)%');
+
+query II
+SELECT mode, status FROM query_flow_history() WHERE query_id = getvariable('qid');
+----
+tap	SUCCEEDED
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/join.flow_html');
+----
+true	true	2	true
+
+# The page saved while the query ran was rewritten once it ended: it replays the finished query, exactly as exported
+# from the history
+query IIIIII
+SELECT (query_line->>'query_id')::UBIGINT = getvariable('qid'), query_line->>'mode', query_line->>'status',
+       query_line->>'query' IS NULL, frame_count >= 2, last_stage
+FROM page_query('__TEST_DIR__/join.flow_html');
+----
+true	tap	SUCCEEDED	true	true	Finished
+
+statement ok
+CALL query_flow_export_jsonl('__TEST_DIR__/join.jsonl', getvariable('qid'));
+
+query II
+SELECT trace = (SELECT content FROM read_text('__TEST_DIR__/join.jsonl')), NOT contains(content, 'alert(1)')
+FROM html_trace('__TEST_DIR__/join.flow_html');
+----
+true	true
+
+# The plan of the join is in the page, with its tapped edges
+query II
+SELECT len(line->'$.plans[0].nodes[*]') > 3, list_contains(line->>'$.plans[0].edges[*].tapped', 'true')
+FROM html_trace_lines('__TEST_DIR__/join.flow_html') WHERE line_number = 1;
+----
+true	true
+
+# A failing query, profiled in observe mode with the SQL included through profiling_renderer_settings
+statement ok
+SET profiling_renderer_settings = MAP {'include_sql': true};
+
+statement ok
+SET query_flow_mode = 'observe';
+
+statement ok
+PRAGMA enable_profiling = 'flow_html';
+
+statement ok
+PRAGMA profiling_output = '__TEST_DIR__/failed.flow_html';
+
+statement error
+SELECT count(CASE WHEN i = 299999 THEN error('flow_html <b>boom</b>') END) FROM t;
+----
+flow_html <b>boom</b>
+
+statement ok
+PRAGMA disable_profiling;
+
+statement ok
+SET query_flow_mode = 'off';
+
+statement ok
+SET VARIABLE qid = (SELECT max(query_id) FROM query_flow_history() WHERE query LIKE 'SELECT count(CASE WHEN%');
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/failed.flow_html');
+----
+true	true	2	true
+
+query IIIIII
+SELECT (query_line->>'query_id')::UBIGINT = getvariable('qid'), query_line->>'mode', query_line->>'status',
+       query_line->>'error' LIKE '%flow_html <b>boom</b>%', query_line->>'query' LIKE 'SELECT count(CASE WHEN%', last_stage
+FROM page_query('__TEST_DIR__/failed.flow_html');
+----
+true	observe	FAILED	true	true	Finished
+
+statement ok
+CALL query_flow_export_jsonl('__TEST_DIR__/failed.jsonl', getvariable('qid'), include_sql := true);
+
+query I
+SELECT trace = (SELECT content FROM read_text('__TEST_DIR__/failed.jsonl')) FROM html_trace('__TEST_DIR__/failed.flow_html');
+----
+true
+
+# A window function materialized into a table, saved to a '.txt' file, which the core accepts for any format
+statement ok
+PRAGMA enable_profiling = 'flow_html';
+
+statement ok
+PRAGMA profiling_output = '__TEST_DIR__/window.txt';
+
+statement ok
+CREATE TABLE ranked AS SELECT g, i, row_number() OVER (PARTITION BY g ORDER BY i DESC) AS rn FROM t;
+
+statement ok
+PRAGMA disable_profiling;
+
+statement ok
+SET VARIABLE qid = (SELECT max(query_id) FROM query_flow_history() WHERE query LIKE 'CREATE TABLE ranked%');
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/window.txt');
+----
+true	true	2	true
+
+query IIIII
+SELECT (query_line->>'query_id')::UBIGINT = getvariable('qid'), query_line->>'mode', query_line->>'status',
+       query_line->>'query' LIKE 'CREATE TABLE ranked%', last_stage
+FROM page_query('__TEST_DIR__/window.txt');
+----
+true	tap	SUCCEEDED	true	Finished
+
+query I
+SELECT count(*) FROM ranked WHERE rn = 1;
+----
+97
+
+# Without profiling and with the mode off, queries are not observed anymore
+query I
+SELECT 'not observed';
+----
+not observed
+
+query I
+SELECT count(*) FROM query_flow_history() WHERE query LIKE 'SELECT ''not observed''%';
+----
+0
+
+# EXPLAIN ANALYZE returns the page of the query as it is when the plan is rendered: it ran, but it has not ended.
+# Its plan is tapped, since the page is the only rendering of it
+statement ok
+SET query_flow_mode = 'tap';
+
+statement ok
+RESET profiling_renderer_settings;
+
+query II
+EXPLAIN ANALYZE (FORMAT flow_html) SELECT g, count(*), sum(i) FROM t GROUP BY g;
+----
+analyzed_plan	<REGEX>:<!DOCTYPE html>[\s\S]*<script type="application/x-ndjson" id="query-flow-trace">\n\{"type":"query","format":"duckdb-flow-v0"[^\n]*"mode":"tap","status":"RUNNING"[^\n]*"tapped":true[^\n]*\n\{"type":"frame"[\s\S]*</html>\s*
+
+# Other formats render the plan, which still shows no tap
+query II
+EXPLAIN ANALYZE SELECT g, count(*), sum(i) FROM t GROUP BY g;
+----
+analyzed_plan	<!REGEX>:[\s\S]*QUERY_FLOW_TAP[\s\S]*
+
+# The SQL is left out by default, and included through profiling_renderer_settings
+query II
+EXPLAIN ANALYZE (FORMAT flow_html) SELECT 'explained' || g FROM d ORDER BY g DESC LIMIT 3;
+----
+analyzed_plan	<!REGEX>:[\s\S]*explained[\s\S]*
+
+statement ok
+SET profiling_renderer_settings = MAP {'include_sql': true};
+
+query II
+EXPLAIN ANALYZE (FORMAT flow_html) SELECT 'explained' || g FROM d ORDER BY g DESC LIMIT 3;
+----
+analyzed_plan	<REGEX>:[\s\S]*"query":"EXPLAIN ANALYZE \(FORMAT flow_html\) SELECT 'explained' \|\| g FROM d ORDER BY g DESC LIMIT 3[\s\S]*
+
+# Once it ended, the query is in the history like any other
+query II
+SELECT mode, status FROM query_flow_history()
+WHERE query_id = (SELECT max(query_id) FROM query_flow_history() WHERE query LIKE 'EXPLAIN ANALYZE (FORMAT flow_html) SELECT g%');
+----
+tap	SUCCEEDED
+
+statement ok
+SET query_flow_mode = 'off';

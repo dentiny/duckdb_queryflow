@@ -29,6 +29,7 @@ set(EXTENSION_SOURCES
     src/flow_jsonl_writer.cpp
     src/flow_optimizer.cpp
     src/flow_plan.cpp
+    src/flow_profiler_renderer.cpp
     src/flow_progress_display.cpp
     src/flow_progress_function.cpp
     src/flow_progress_line.cpp

@@ -1,5 +1,7 @@
 #include "flow_client_state.hpp"
 
+#include "flow_html_exporter.hpp"
+#include "flow_profiler_renderer.hpp"
 #include "flow_progress_display.hpp"
 #include "flow_stage.hpp"
 #include "flow_tap_inserter.hpp"
@@ -14,20 +16,21 @@ namespace duckdb {
 
 namespace {
 
-//! DuckDB resets the progress before QueryEnd, so the final frame keeps the last progress that was observed
-void AppendFinalFrame(ClientContext &context, FlowQueryRecord &record, const FlowThreadTracker &thread_tracker) {
+//! Captures a frame closing the record, without its stage. DuckDB resets the progress before QueryEnd and before it
+//! renders a profile, so the frame keeps the last progress that was observed
+FlowFrame CaptureClosingFrame(ClientContext &context, const FlowQueryRecord &record,
+                              const FlowThreadTracker &thread_tracker) {
 	auto frame = FlowSnapshotCollector::Capture(context, record.start_ns);
 	frame.statement_index = FlowSampler::CurrentStatementIndex(record);
 	thread_tracker.Capture(frame);
 	FlowSampler::CaptureEdges(record, frame);
-	frame.stage = FlowStage::FINISHED;
 	if (!record.frames.empty()) {
 		auto &last = record.frames.back();
 		frame.progress_percentage = last.progress_percentage;
 		frame.progress_rows_processed = last.progress_rows_processed;
 		frame.progress_rows_total = last.progress_rows_total;
 	}
-	record.frames.push_back(std::move(frame));
+	return frame;
 }
 
 } // namespace
@@ -75,12 +78,18 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		StopObserving(*observed_context);
 	}
 	RestoreProgressDisplay(context);
+	profile_page_path.clear();
 	// Observing a query must never fail it
 	bool progress_bar = false;
 	try {
 		auto config = FlowConfig::Get(context);
+		auto mode = config.mode;
 		if (!config.Enabled()) {
-			return;
+			// The flow_html profile of a query replays its flow, so the query is observed even if the mode is off
+			if (!FlowProfilerRenderer::ProfilesQueries(context)) {
+				return;
+			}
+			mode = FlowMode::TAP;
 		}
 		progress_bar = config.progress_bar;
 		auto record = make_uniq<FlowQueryRecord>();
@@ -89,7 +98,7 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		}
 		record->connection_id = context.GetConnectionId();
 		record->query = context.GetCurrentQuery();
-		record->mode = config.mode;
+		record->mode = mode;
 		record->start_ns = FlowMonotonicNanos();
 		auto baseline = FlowSnapshotCollector::CaptureBaseline(context);
 		baseline.stage = FlowStage::PLANNING;
@@ -98,7 +107,7 @@ void FlowClientState::QueryBegin(ClientContext &context) {
 		thread_tracker->Begin();
 		sampler->Begin(context, std::move(record), thread_tracker, NumericCast<idx_t>(config.sample_ms));
 		observed_context = &context;
-		observed_mode = config.mode;
+		observed_mode = mode;
 		observed_track_bytes = config.track_bytes;
 	} catch (...) { // NOLINT
 		thread_tracker->End();
@@ -126,6 +135,8 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 	}
 	// QueryEnd also runs while a connection is being destroyed, so it must not throw
 	try {
+		string page_path;
+		std::swap(page_path, profile_page_path);
 		RestoreProgressDisplay(context);
 		auto record = StopObserving(context);
 		if (!record) {
@@ -139,11 +150,41 @@ void FlowClientState::QueryEnd(ClientContext &context, optional_ptr<ErrorData> e
 		} else {
 			record->status = FlowQueryStatus::SUCCEEDED;
 		}
-		AppendFinalFrame(context, *record, *thread_tracker);
+		auto frame = CaptureClosingFrame(context, *record, *thread_tracker);
+		frame.stage = FlowStage::FINISHED;
+		record->frames.push_back(std::move(frame));
+		auto finished = shared_ptr<const FlowQueryRecord>(std::move(record));
 		auto max_history = NumericCast<idx_t>(FlowConfig::Get(context).max_history);
-		history->Push(shared_ptr<const FlowQueryRecord>(std::move(record)), max_history);
+		history->Push(finished, max_history);
+		if (!page_path.empty()) {
+			FlowHtmlExporter::WriteFile(context, page_path, vector<shared_ptr<const FlowQueryRecord>> {finished},
+			                            profile_page_include_sql);
+		}
 	} catch (...) { // NOLINT
 	}
+}
+
+unique_ptr<FlowQueryRecord> FlowClientState::SnapshotObservedQuery(ClientContext &context) {
+	if (!observed_context) {
+		return nullptr;
+	}
+	auto record = sampler->Snapshot(context);
+	if (!record) {
+		return nullptr;
+	}
+	record->end_ns = FlowMonotonicNanos();
+	auto frame = CaptureClosingFrame(context, *record, *thread_tracker);
+	FlowSampler::ClassifyStage(*record, frame);
+	record->frames.push_back(std::move(frame));
+	return record;
+}
+
+void FlowClientState::WritePageOnQueryEnd(string path, bool include_sql) {
+	if (!observed_context) {
+		return;
+	}
+	profile_page_path = std::move(path);
+	profile_page_include_sql = include_sql;
 }
 
 void FlowClientState::PlanOptimized(ClientContext &context, LogicalOperator &plan) {
