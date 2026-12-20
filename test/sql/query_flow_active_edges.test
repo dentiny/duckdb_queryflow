@@ -10,10 +10,16 @@ SET GLOBAL query_flow_sample_ms = 10;
 statement ok
 CREATE TABLE big AS SELECT range AS i FROM range(4000000);
 
+# The query that ended last, skipping the queries checking it, which are recorded as well
+statement ok
+CREATE MACRO previous_query_id() AS (
+	SELECT max(query_id) FROM query_flow_history() WHERE query NOT LIKE '%query_flow%' AND query NOT LIKE '%previous_query%'
+);
+
 # Every thread of every frame of the query that ended last, with the edge it was attributed to and its producer
 statement ok
 CREATE MACRO previous_query_thread_edges() AS TABLE
-WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history()),
+WITH previous AS (SELECT previous_query_id() AS query_id),
 frame_threads AS (
 	SELECT frame_index, statement_index, unnest(threads) AS thread
 	FROM query_flow_frames()

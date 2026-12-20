@@ -25,6 +25,8 @@ set(EXTENSION_SOURCES
     src/flow_history_function.cpp
     src/flow_optimizer.cpp
     src/flow_plan.cpp
+    src/flow_progress_function.cpp
+    src/flow_progress_line.cpp
     src/flow_sampler.cpp
     src/flow_snapshot.cpp
     src/flow_stage.cpp

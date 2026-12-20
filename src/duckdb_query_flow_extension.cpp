@@ -8,6 +8,7 @@
 #include "flow_history.hpp"
 #include "flow_history_function.hpp"
 #include "flow_optimizer.hpp"
+#include "flow_progress_function.hpp"
 #include "flow_sampler.hpp"
 #include "flow_status_function.hpp"
 
@@ -35,7 +36,8 @@ void LoadInternal(ExtensionLoader &loader) {
 	RegisterFlowOptimizer(config);
 
 	RegisterFlowStatusFunction(loader);
-	RegisterFlowHistoryFunctions(loader, std::move(history));
+	RegisterFlowHistoryFunctions(loader, history);
+	RegisterFlowProgressFunctions(loader, std::move(history));
 	RegisterFlowActiveFunction(loader, std::move(sampler));
 }
 

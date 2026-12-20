@@ -10,10 +10,16 @@ SET GLOBAL query_flow_sample_ms = 10;
 statement ok
 CREATE TABLE big AS SELECT range AS i FROM range(4000000);
 
+# The query that ended last, skipping the queries checking it, which are recorded as well
+statement ok
+CREATE MACRO previous_query_id() AS (
+	SELECT max(query_id) FROM query_flow_history() WHERE query NOT LIKE '%query_flow%' AND query NOT LIKE '%previous_query%'
+);
+
 # Every frame of the query that ended last, with its stage stripped of the rates
 statement ok
 CREATE MACRO previous_query_stages() AS TABLE
-WITH previous AS (SELECT max(query_id) AS query_id FROM query_flow_history())
+WITH previous AS (SELECT previous_query_id() AS query_id)
 SELECT
 	frame_index,
 	frame_index = max(frame_index) OVER () AS is_final,
