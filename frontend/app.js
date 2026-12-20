@@ -11,6 +11,13 @@ var COMPACT_CHART = { memory: 48, cpu: 40, spacing: 6, axis: 18, heatMax: 64 };
 var COMPACT_HEIGHT = 760;
 // A thread spending at least this share of a core on the query is busy
 var BUSY = 0.5;
+// The event stream of the dashboard sends at most one frame of a query every 100 ms, so frames it streamed may be
+// two ticks apart without a sampling gap
+var LIVE_PERIOD_MS = 200;
+// Frames kept for a running query, thinned out like the history of the server beyond that
+var LIVE_MAX_FRAMES = 4096;
+// Delay before reopening an event stream the server refused
+var RECONNECT_MS = 5000;
 
 function byId(id) {
 	return document.getElementById(id);
@@ -64,11 +71,15 @@ function clip(text, length) {
 	return text.length > length ? text.slice(0, length - 1) + '\u2026' : text;
 }
 
-// Queries of the trace, each a query line and its frame lines
-function parseTrace() {
+function fmtValue(value) {
+	return value == null ? '\u2014' : String(value);
+}
+
+// Queries of a trace, each a query line and its frame lines
+function parseTrace(text) {
 	var queries = [];
 	var current = null;
-	var lines = byId('query-flow-trace').textContent.split('\n');
+	var lines = text.split('\n');
 	for (var i = 0; i < lines.length; i++) {
 		if (!lines[i].trim()) continue;
 		var line = JSON.parse(lines[i]);
@@ -96,12 +107,13 @@ function prepare(query) {
 			if (edge.byte_count != null) query.useBytes[frame.statement_index] = true;
 		});
 	});
+	var period = query.header.sample_ms * (query.thinning || 1);
 	for (var i = 0; i < frames.length; i++) {
 		var frame = frames[i];
 		var before = i > 0 ? frames[i - 1] : null;
 		var ms = before ? frame.elapsed_ms - before.elapsed_ms : 0;
 		frame.cores = before && ms > 0 ? Math.max(0, frame.cpu_time_ns - before.cpu_time_ns) / 1e6 / ms : null;
-		frame.gap = before != null && ms > 1.5 * query.header.sample_ms;
+		frame.gap = before != null && ms > 1.5 * (frame.streamed ? Math.max(period, LIVE_PERIOD_MS) : period);
 		frame.interval_ms = before ? ms : null;
 		frame.rates = {};
 		var statement = frame.statement_index;
@@ -244,9 +256,12 @@ function describeEdge(plan, edge) {
 	return text;
 }
 
+// frame is -1 until a frame of the query is shown. pinned keeps the view on the latest frame as a running query
+// streams more, and follow on the newest query as more start
 var state = {
-	queries: [], query: null, frame: 0, dag: null, dagStatement: null, selected: null, playing: false, speed: 1,
-	fitDag: null, chart: null
+	queries: [], byId: {}, query: null, frame: -1, frameMs: null, pinned: false, shownStatus: null, dag: null,
+	dagStatement: null, dagPlan: null, selected: null, playing: false, speed: 1, fitDag: null, chart: null,
+	live: false, follow: true
 };
 
 function buildDag(query, plan) {
@@ -707,11 +722,16 @@ function frameAt(frames, ms) {
 
 function render() {
 	var query = state.query;
-	if (!query || !query.frames.length) return;
+	if (!query || !query.frames.length || state.frame < 0) return;
 	var frame = query.frames[state.frame];
-	if (state.dagStatement !== frame.statement_index) {
+	state.frameMs = frame.elapsed_ms;
+	state.pinned = state.frame === query.frames.length - 1;
+	// The plan of a statement may arrive after its first frames
+	var plan = query.plans[frame.statement_index] || null;
+	if (state.dagStatement !== frame.statement_index || state.dagPlan !== plan) {
 		state.dagStatement = frame.statement_index;
-		buildDag(query, query.plans[frame.statement_index]);
+		state.dagPlan = plan;
+		buildDag(query, plan);
 	}
 	updateDag(query, frame);
 	updateCharts(query, frame);
@@ -736,14 +756,16 @@ function pause() {
 }
 
 function play() {
-	var frames = state.query.frames;
-	if (frames.length < 2) return;
-	if (state.frame >= frames.length - 1) setFrame(0);
+	var query = state.query;
+	if (!query || query.frames.length < 2) return;
+	if (state.frame >= query.frames.length - 1) setFrame(0);
 	state.playing = true;
 	byId('play').textContent = '\u275a\u275a';
-	var startedAt = null, startElapsed = frames[state.frame].elapsed_ms;
+	var startedAt = null, startElapsed = query.frames[state.frame].elapsed_ms;
 	function step(now) {
-		if (!state.playing) return;
+		if (!state.playing || state.query !== query) return;
+		// A running query streams more frames meanwhile
+		var frames = query.frames;
 		if (startedAt === null) startedAt = now;
 		var elapsed = startElapsed + (now - startedAt) * state.speed;
 		var index = state.frame;
@@ -764,49 +786,333 @@ function chip(name, value, className) {
 	return element;
 }
 
-function selectQuery(index) {
-	pause();
-	var query = state.queries[index];
-	prepare(query);
-	state.query = query;
-	state.frame = 0;
-	state.selected = null;
+function isRunning(query) {
+	return query.header.status === 'RUNNING';
+}
+
+// A running query lasted until its latest frame so far
+function queryDuration(query) {
+	var frames = query.frames;
+	return isRunning(query) && frames.length ? frames[frames.length - 1].elapsed_ms : query.header.duration_ms;
+}
+
+function queryLabel(query) {
+	var header = query.header;
+	return (header.query_id == null ? '' : '#' + header.query_id + ' \u00b7 ') + header.status + ' \u00b7 ' +
+	       fmtMs(queryDuration(query)) + ' \u00b7 ' + clip((header.query || header.query_hash).replace(/\s+/g, ' '), 60);
+}
+
+function showMessage(text) {
+	var container = byId('dag');
+	container.textContent = '';
+	container.appendChild(html('div', text, 'empty'));
 	state.dag = null;
 	state.dagStatement = null;
-	byId('dag').textContent = '';
+	state.dagPlan = null;
+}
+
+function renderHeader(query) {
 	var header = query.header;
 	var chips = byId('chips');
 	chips.textContent = '';
 	chips.appendChild(chip('query', header.query_id == null ? '\u2014' : '#' + header.query_id));
 	chips.appendChild(chip('status', header.status, header.status));
-	chips.appendChild(chip('mode', header.mode));
-	chips.appendChild(chip('duration', fmtMs(header.duration_ms)));
-	chips.appendChild(chip('statements', String(header.statement_count)));
-	chips.appendChild(chip('frames', String(header.frame_count)));
-	chips.appendChild(chip('sampled every', header.sample_ms + ' ms'));
+	chips.appendChild(chip('mode', fmtValue(header.mode)));
+	chips.appendChild(chip('duration', fmtMs(queryDuration(query))));
+	chips.appendChild(chip('statements', fmtValue(header.statement_count)));
+	chips.appendChild(chip('frames', String(query.loaded ? query.frames.length : header.frame_count)));
+	chips.appendChild(chip('sampled every', header.sample_ms == null ? '\u2014' : header.sample_ms + ' ms'));
 	chips.appendChild(chip('hash', header.query_hash));
 	byId('sql').hidden = header.query == null;
 	byId('sql').textContent = header.query || '';
-	byId('error').hidden = header.error == null;
-	byId('error').textContent = header.error || '';
-	var slider = byId('slider');
-	slider.max = Math.max(0, query.frames.length - 1);
+	var error = header.error || query.notice;
+	byId('error').hidden = error == null;
+	byId('error').textContent = error || '';
+	var cancel = byId('cancel');
+	cancel.hidden = !state.live || !isRunning(query) || header.query_id == null;
+	cancel.disabled = !!query.cancelling;
+	cancel.textContent = query.cancelling ? 'Cancelling\u2026' : 'Cancel';
+}
+
+// Plays the query back in about PLAYBACK_MS
+function chooseSpeed(query) {
 	var total = query.frames.length ? query.frames[query.frames.length - 1].elapsed_ms : 0;
 	var speed = SPEEDS[0];
 	SPEEDS.forEach(function (candidate) { if (total / candidate >= PLAYBACK_MS) speed = candidate; });
 	state.speed = speed;
 	byId('speed').value = String(speed);
-	drawCharts();
-	if (!query.frames.length) {
-		byId('dag').appendChild(html('div', 'This query has no frames', 'empty'));
+}
+
+// Shows the selected query as it is now, keeping the frame in view or the latest one if pinned to it
+function showQuery() {
+	var query = state.query;
+	renderHeader(query);
+	if (!query.loaded) {
+		state.chart = null;
+		byId('charts').hidden = true;
+		showMessage(query.failed ? 'The trace could not be loaded: ' + query.failed : 'Loading the trace\u2026');
+		if (!query.failed && !query.loading) loadTrace(query);
 		return;
 	}
+	var first = state.frame < 0;
+	var pinned = first ? isRunning(query) : state.pinned;
+	query.prepared = false;
+	prepare(query);
+	var frames = query.frames;
+	byId('slider').max = Math.max(0, frames.length - 1);
+	if (!state.playing && (first || state.shownStatus !== query.header.status)) chooseSpeed(query);
+	state.shownStatus = query.header.status;
+	drawCharts();
+	if (!frames.length) {
+		state.frame = -1;
+		byId('time').textContent = '';
+		byId('stage').textContent = '';
+		showMessage(isRunning(query) ? 'Waiting for the first frame\u2026' : 'This query has no frames');
+		return;
+	}
+	if (pinned) state.frame = frames.length - 1;
+	else state.frame = first ? 0 : frameAt(frames, state.frameMs);
 	render();
+	// The charts appear once the query has two frames, which leaves the plan less room
+	if (state.fitDag) state.fitDag();
+}
+
+function selectQuery(index) {
+	pause();
+	state.query = state.queries[index];
+	state.frame = -1;
+	state.frameMs = null;
+	state.selected = null;
+	state.dag = null;
+	state.dagStatement = null;
+	state.dagPlan = null;
+	byId('dag').textContent = '';
+	byId('query').value = String(index);
+	showQuery();
+}
+
+function updateSelect() {
+	var select = byId('query');
+	select.textContent = '';
+	state.queries.forEach(function (query, index) {
+		query.option = html('option', queryLabel(query));
+		query.option.value = String(index);
+		select.appendChild(query.option);
+	});
+	select.hidden = state.queries.length < 2;
+	if (state.query) select.value = String(state.queries.indexOf(state.query));
+	byId('controls').hidden = !state.queries.length;
+}
+
+// Queries are kept in the order of their ids, the newest last
+function addQuery(query) {
+	var id = query.header.query_id, index = state.queries.length;
+	while (index > 0 && state.queries[index - 1].header.query_id > id) index--;
+	state.queries.splice(index, 0, query);
+	if (id != null) state.byId[id] = query;
+	updateSelect();
+	if (state.follow && state.queries[state.queries.length - 1] !== state.query) selectQuery(state.queries.length - 1);
+}
+
+function queryChanged(query) {
+	if (query.option) query.option.textContent = queryLabel(query);
+	if (query === state.query) showQuery();
+}
+
+function planCount(header) {
+	return header.plans ? header.plans.length : -1;
+}
+
+// Halves the frames kept, as the server does with its history once a query has too many
+function thinFrames(query) {
+	var frames = query.frames;
+	if (frames.length <= LIVE_MAX_FRAMES) return;
+	var kept = frames.filter(function (frame, index) { return index % 2 === 0; });
+	if (kept[kept.length - 1] !== frames[frames.length - 1]) kept.push(frames[frames.length - 1]);
+	query.frames = kept;
+	query.thinning = (query.thinning || 1) * 2;
+}
+
+// Takes the trace the server sent of a query: once the query ended it replaces what was streamed, while it runs it
+// holds the frames sampled before the stream announced the query
+function mergeTrace(query, trace) {
+	var ended = trace.header.status !== 'RUNNING';
+	if (ended || planCount(trace.header) >= planCount(query.header)) query.header = trace.header;
+	if (ended) {
+		query.frames = trace.frames;
+		query.thinning = 1;
+	} else {
+		var last = trace.frames.length ? trace.frames[trace.frames.length - 1].elapsed_ms : -1;
+		query.frames = trace.frames.concat(query.frames.filter(function (frame) { return frame.elapsed_ms > last; }));
+		thinFrames(query);
+	}
+	query.loaded = true;
+}
+
+// Fetches the trace of a query. Only the latest request of a query counts, so that an older one answering last
+// cannot undo it
+function loadTrace(query) {
+	var request = query.request = (query.request || 0) + 1;
+	query.loading = true;
+	fetch('api/queries/' + query.header.query_id).then(function (response) {
+		if (!response.ok) throw new Error('HTTP ' + response.status);
+		return response.text();
+	}).then(function (text) {
+		if (request !== query.request) return;
+		query.loading = false;
+		var trace = parseTrace(text)[0];
+		if (!trace) throw new Error('the trace is empty');
+		mergeTrace(query, trace);
+		queryChanged(query);
+	}).catch(function (error) {
+		if (request !== query.request) return;
+		query.loading = false;
+		if (!query.loaded) {
+			query.failed = error.message;
+			queryChanged(query);
+		}
+	});
+}
+
+function cancelQuery() {
+	var query = state.query;
+	if (!query || !isRunning(query)) return;
+	query.cancelling = true;
+	query.notice = null;
+	renderHeader(query);
+	fetch('api/queries/' + query.header.query_id + '/cancel', { method: 'POST' }).then(function (response) {
+		if (response.ok) return;
+		return response.json().then(function (body) {
+			throw new Error(body.error || 'HTTP ' + response.status);
+		}, function () {
+			throw new Error('HTTP ' + response.status);
+		});
+	}).catch(function (error) {
+		query.cancelling = false;
+		query.notice = 'The query could not be cancelled: ' + error.message;
+		if (query === state.query) renderHeader(query);
+	});
+}
+
+// A query announced by the event stream, when it starts, when a statement of it is planned, and again to a stream
+// that reconnects. Its trace holds the frames sampled before
+function onQueryEvent(header) {
+	if (header.query_id == null) return;
+	var query = state.byId[header.query_id];
+	if (!query) {
+		query = { header: header, frames: [], loaded: true };
+		addQuery(query);
+	} else if (!isRunning(query)) {
+		return;
+	} else if (planCount(header) >= planCount(query.header)) {
+		query.header = header;
+		query.loaded = true;
+		query.failed = null;
+		queryChanged(query);
+	}
+	loadTrace(query);
+}
+
+function onFrameEvent(frame) {
+	var query = state.byId[frame.query_id];
+	if (!query || !isRunning(query)) return;
+	var frames = query.frames;
+	if (frames.length && frame.elapsed_ms <= frames[frames.length - 1].elapsed_ms) return;
+	frame.streamed = true;
+	frames.push(frame);
+	thinFrames(query);
+	queryChanged(query);
+}
+
+function onEndEvent(end) {
+	var query = state.byId[end.query_id];
+	if (!query) return;
+	// Drops the traces still on their way, which would show the query running again
+	query.request = (query.request || 0) + 1;
+	query.loading = false;
+	query.cancelling = false;
+	query.header.status = end.status || 'ENDED';
+	if (end.duration_ms != null) query.header.duration_ms = end.duration_ms;
+	if (end.error != null) query.header.error = end.error;
+	if (end.status) loadTrace(query);
+	queryChanged(query);
+}
+
+// Lists the queries that ended while no stream was open: those not seen yet are loaded once selected
+function syncQueries() {
+	fetch('api/queries').then(function (response) {
+		return response.json();
+	}).then(function (summaries) {
+		summaries.reverse().forEach(function (summary) {
+			if (summary.query_id == null) return;
+			var query = state.byId[summary.query_id];
+			if (!query) {
+				addQuery({ header: summary, frames: [], loaded: false });
+			} else if (isRunning(query) && summary.status !== 'RUNNING') {
+				onEndEvent({ query_id: summary.query_id, status: summary.status, duration_ms: summary.duration_ms });
+			}
+		});
+	}).catch(function () {});
+}
+
+function setLive(status) {
+	var indicator = byId('live');
+	indicator.hidden = false;
+	indicator.textContent = '';
+	indicator.appendChild(chip('live', status, status === 'connected' ? 'connected' : 'offline'));
+}
+
+function listen(source, type, handler) {
+	source.addEventListener(type, function (event) {
+		var data;
+		try {
+			data = JSON.parse(event.data);
+		} catch (error) {
+			return;
+		}
+		handler(data);
+	});
+}
+
+// EventSource reconnects by itself once the stream breaks, but not after the server refused it
+function connect() {
+	setLive('connecting');
+	var source = new EventSource('api/events');
+	source.addEventListener('open', function () {
+		setLive('connected');
+		syncQueries();
+	});
+	source.addEventListener('error', function () {
+		if (source.readyState === EventSource.CLOSED) {
+			setLive('disconnected');
+			setTimeout(connect, RECONNECT_MS);
+		} else {
+			setLive('reconnecting');
+		}
+	});
+	listen(source, 'query', onQueryEvent);
+	listen(source, 'frame', onFrameEvent);
+	listen(source, 'end', onEndEvent);
+}
+
+// The page streams the queries as they run when the dashboard of start_query_flow_ui() serves it. A page saved to a
+// file has no server, and one served elsewhere has no API
+function startLive() {
+	if (!/^https?:$/.test(location.protocol) || !window.fetch || !window.EventSource) return;
+	fetch('api/queries').then(function (response) {
+		var type = response.headers.get('Content-Type') || '';
+		if (!response.ok || type.indexOf('application/json') !== 0) return;
+		state.live = true;
+		if (!state.queries.length) showMessage('Waiting for a query: queries run with query_flow_mode set show up here');
+		byId('cancel').addEventListener('click', cancelQuery);
+		connect();
+	}).catch(function () {});
 }
 
 function init() {
+	var queries;
 	try {
-		state.queries = parseTrace();
+		queries = parseTrace(byId('query-flow-trace').textContent);
 	} catch (error) {
 		byId('dag').appendChild(html('div', 'The trace could not be read: ' + error.message, 'empty'));
 		return;
@@ -824,27 +1130,18 @@ function init() {
 			play();
 		}
 	});
-	if (!state.queries.length) {
-		byId('dag').appendChild(html('div', 'The trace holds no query', 'empty'));
-		return;
-	}
-	byId('controls').hidden = false;
 	var select = byId('query');
-	state.queries.forEach(function (query, index) {
-		var header = query.header;
-		var label = (header.query_id == null ? '' : '#' + header.query_id + ' \u00b7 ') + header.status + ' \u00b7 ' +
-		            fmtMs(header.duration_ms) + ' \u00b7 ' + clip((header.query || header.query_hash).replace(/\s+/g, ' '), 60);
-		var option = html('option', label);
-		option.value = String(index);
-		select.appendChild(option);
+	select.addEventListener('change', function () {
+		var index = Number(select.value);
+		state.follow = index === state.queries.length - 1;
+		selectQuery(index);
 	});
-	select.hidden = state.queries.length < 2;
-	select.addEventListener('change', function () { selectQuery(Number(select.value)); });
 	byId('play').addEventListener('click', function () { if (state.playing) pause(); else play(); });
 	window.addEventListener('resize', function () {
+		if (!state.query || !state.query.loaded) return;
 		drawCharts();
 		if (state.fitDag) state.fitDag();
-		if (state.query && state.query.frames.length) render();
+		render();
 	});
 	var plot = byId('plot');
 	var seek = function (event) {
@@ -875,8 +1172,15 @@ function init() {
 			setFrame(state.frame + (event.key === 'ArrowLeft' ? -1 : 1));
 		}
 	});
-	select.value = String(state.queries.length - 1);
-	selectQuery(state.queries.length - 1);
+	queries.forEach(function (query) {
+		query.loaded = true;
+		state.queries.push(query);
+		if (query.header.query_id != null) state.byId[query.header.query_id] = query;
+	});
+	updateSelect();
+	if (state.queries.length) selectQuery(state.queries.length - 1);
+	else showMessage('The trace holds no query');
+	startLive();
 }
 
 init();
