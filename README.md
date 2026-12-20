@@ -35,7 +35,69 @@ The main binaries that will be built are:
 - `duckdb_query_flow.duckdb_extension` is the loadable binary as it would be distributed.
 
 ## Running the extension
-To run the extension code, simply start the shell with `./build/release/duckdb`.
+The shell built by `make`, `./build/release/duckdb`, has the extension loaded already. Any other DuckDB client of the
+same version as the `duckdb` submodule can load the loadable binary instead. It is not signed, so the client must allow
+unsigned extensions, such as the CLI started with `duckdb -unsigned`:
+```sql
+LOAD 'build/release/extension/duckdb_query_flow/duckdb_query_flow.duckdb_extension';
+```
+
+### Quick start
+Nothing is observed until `query_flow_mode` is set. Once it is, every query is sampled while it runs and kept in the
+history when it ends:
+```sql
+SET query_flow_mode = 'tap';
+CREATE TABLE t AS SELECT range AS i, range % 1000 AS g FROM range(100000000);
+SELECT g, count(*) AS n, sum(i) FROM t WHERE i % 3 = 0 GROUP BY g ORDER BY n DESC LIMIT 5;
+
+-- The observed queries, to find the query_id of the one to look into, say 42
+SELECT query_id, status, duration_ms, left(query, 40) AS query FROM query_flow_history();
+-- What it was doing every 100 ms
+SELECT frame_index, elapsed_ms, stage, running_thread_count FROM query_flow_frames(42);
+-- A page replaying it, to open in a browser
+CALL query_flow_export_html('flow.html', 42);
+```
+In the CLI, a query running long enough to show DuckDB's progress bar shows the [progress line](#progress-lines)
+instead. To follow queries while they run, the [live dashboard](#live-dashboard) serves them to a browser:
+```sql
+CALL start_query_flow_ui();
+-- open http://127.0.0.1:4214/, then run queries in the shell
+```
+
+### Python
+The extension loads into the `duckdb` Python package of the same version. A cursor is another connection to the same
+database, so one thread can follow a query that another runs:
+```python
+import threading
+import time
+
+import duckdb
+
+con = duckdb.connect(config={'allow_unsigned_extensions': 'true'})
+con.load_extension('build/release/extension/duckdb_query_flow/duckdb_query_flow.duckdb_extension')
+con.execute("SET GLOBAL query_flow_mode = 'tap'")
+con.execute("CREATE TABLE t AS SELECT range AS i, range % 1000 AS g FROM range(100000000)")
+
+watcher = con.cursor()
+query = threading.Thread(
+    target=lambda: con.execute("SELECT g, count(*), sum(i) FROM t WHERE i % 3 = 0 GROUP BY g").fetchall()
+)
+query.start()
+while query.is_alive():
+    print(watcher.execute("""
+        SELECT elapsed_ms, stage, cpu_cores FROM query_flow_active()
+        WHERE connection_id <> current_connection_id()
+    """).fetchall())
+    time.sleep(0.2)
+query.join()
+
+print(con.execute("SELECT query_id, status, duration_ms FROM query_flow_history()").fetchall())
+con.execute("CALL query_flow_export_html('flow.html')")
+```
+The live dashboard is served from the Python process for as long as its database is open:
+```python
+url, port = con.execute("CALL start_query_flow_ui()").fetchone()
+```
 
 ### Settings
 | Setting | Scope | Default | Description |
@@ -365,39 +427,6 @@ history stays within `query_flow_max_memory` under a stream of queries.
 The endpoints of the live dashboard are tested with curl against a shell built with the extension:
 ```sh
 test/http/query_flow_ui.sh build/release/duckdb
-```
-
-### Installing the deployed binaries
-To install your extension binaries from S3, you will need to do two things. Firstly, DuckDB should be launched with the
-`allow_unsigned_extensions` option set to true. How to set this will depend on the client you're using. Some examples:
-
-CLI:
-```shell
-duckdb -unsigned
-```
-
-Python:
-```python
-con = duckdb.connect(':memory:', config={'allow_unsigned_extensions' : 'true'})
-```
-
-NodeJS:
-```js
-db = new duckdb.Database(':memory:', {"allow_unsigned_extensions": "true"});
-```
-
-Secondly, you will need to set the repository endpoint in DuckDB to the HTTP url of your bucket + version of the extension
-you want to install. To do this run the following SQL query in DuckDB:
-```sql
-SET custom_extension_repository='bucket.s3.eu-west-1.amazonaws.com/<your_extension_name>/latest';
-```
-Note that the `/latest` path will allow you to install the latest extension version available for your current version of
-DuckDB. To specify a specific version, you can pass the version instead.
-
-After running these steps, you can install and load your extension using the regular INSTALL/LOAD commands in DuckDB:
-```sql
-INSTALL duckdb_query_flow;
-LOAD duckdb_query_flow;
 ```
 
 ## Setting up CLion
