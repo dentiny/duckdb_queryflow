@@ -1,0 +1,292 @@
+# name: test/sql/query_flow_export_html.test
+# description: query_flow_export_html() writes a standalone page replaying the queries of the history: the page embeds
+# the same duckdb-flow-v0 lines as query_flow_export_jsonl(), with '<' escaped so that no SQL text or error can close
+# the script holding them
+# group: [sql]
+
+require duckdb_query_flow
+
+require json
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+SET GLOBAL query_flow_max_history = 1000;
+
+# The page, the trace it embeds as written, and that trace with '<' unescaped
+statement ok
+CREATE MACRO html_trace(path) AS TABLE
+SELECT content,
+       split_part(split_part(content, '<script type="application/x-ndjson" id="query-flow-trace">' || chr(10), 2), '</script>', 1) AS raw_trace,
+       replace(raw_trace, '\u003c', '<') AS trace
+FROM read_text(path);
+
+# The lines of the embedded trace, numbered from 1, as written and unescaped
+statement ok
+CREATE MACRO html_trace_lines(path) AS TABLE
+SELECT line_number, line, replace(line, '\u003c', '<') AS unescaped_line
+FROM (
+	SELECT generate_subscripts(lines, 1) AS line_number, unnest(lines) AS line
+	FROM (SELECT string_split(rtrim(raw_trace, chr(10)), chr(10)) AS lines FROM html_trace(path) WHERE raw_trace <> '')
+);
+
+# The page is a whole document, the trace element is there, and only the two scripts of the page end: the trace holds
+# no '<' at all
+statement ok
+CREATE MACRO html_page_checks(path) AS TABLE
+SELECT starts_with(content, '<!DOCTYPE html>') AND ends_with(content, '</html>' || chr(10)) AS well_formed,
+       contains(content, '<script type="application/x-ndjson" id="query-flow-trace">') AS has_trace,
+       (length(content) - length(replace(content, '</script>', ''))) // length('</script>') AS script_ends,
+       NOT contains(raw_trace, '<') AS trace_escaped
+FROM html_trace(path);
+
+# The lines of a JSON Lines file, numbered from 1
+statement ok
+CREATE MACRO jsonl_lines(path) AS TABLE
+SELECT generate_subscripts(lines, 1) AS line_number, unnest(lines) AS line
+FROM (SELECT string_split(rtrim(content, chr(10)), chr(10)) AS lines FROM read_text(path) WHERE content <> '');
+
+# The query that ended last, skipping the queries checking it, which are recorded as well
+statement ok
+CREATE MACRO previous_query_id() AS (
+	SELECT max(query_id) FROM query_flow_history() WHERE query NOT LIKE '%query_flow%' AND query NOT LIKE '%previous_query%'
+);
+
+# Nothing observed yet: the page alone, with an empty trace
+statement ok
+CREATE TABLE empty_page AS FROM query_flow_export_html('__TEST_DIR__/empty.html');
+
+query II
+SELECT query_count, byte_count = (SELECT size FROM read_blob('__TEST_DIR__/empty.html')) FROM empty_page;
+----
+0	true
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/empty.html');
+----
+true	true	2	true
+
+query II
+SELECT raw_trace, (SELECT count(*) FROM html_trace_lines('__TEST_DIR__/empty.html')) FROM html_trace('__TEST_DIR__/empty.html');
+----
+(empty)	0
+
+statement error
+CALL query_flow_export_html(NULL);
+----
+query_flow_export_html: path cannot be NULL
+
+statement error
+CALL query_flow_export_html('__TEST_DIR__/error.html', NULL);
+----
+query_id cannot be NULL
+
+statement error
+CALL query_flow_export_html('__TEST_DIR__/error.html', include_sql := NULL);
+----
+query_flow_export_html: include_sql cannot be NULL
+
+statement error
+CALL query_flow_export_html('__TEST_DIR__/error.html', 123456789);
+----
+query_flow_export_html: query 123456789 is not in the history
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 97 AS g, 'v' || (range % 1000) AS s FROM range(300000);
+
+statement ok
+CREATE TABLE d AS SELECT range AS g, 'group' || range AS name FROM range(97);
+
+statement ok
+SET query_flow_mode = 'tap';
+
+statement ok
+SET query_flow_track_bytes = true;
+
+# A query quoting markup that would end the script holding the trace, which its plan quotes as well
+query II
+SELECT d.name, count(*) FROM t JOIN d USING (g)
+WHERE t.s <> '</script><script>alert(1)</script>' AND d.g < 2 GROUP BY d.name ORDER BY d.name;
+----
+group0	3093
+group1	3093
+
+statement ok
+SET VARIABLE qid = previous_query_id();
+
+statement ok
+CREATE TABLE redacted AS FROM query_flow_export_html('__TEST_DIR__/redacted.html', getvariable('qid'));
+
+statement ok
+CALL query_flow_export_jsonl('__TEST_DIR__/redacted.jsonl', getvariable('qid'));
+
+query II
+SELECT query_count, byte_count = (SELECT size FROM read_blob('__TEST_DIR__/redacted.html')) FROM redacted;
+----
+1	true
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/redacted.html');
+----
+true	true	2	true
+
+# The embedded trace is the JSON Lines export of the same query, byte for byte once unescaped
+query I
+SELECT trace = (SELECT content FROM read_text('__TEST_DIR__/redacted.jsonl')) FROM html_trace('__TEST_DIR__/redacted.html');
+----
+true
+
+# One query line then one line per frame, valid JSON as written
+query III
+SELECT count(*) = 1 + (SELECT count(*) FROM query_flow_frames(getvariable('qid'))), bool_and(json_valid(line)),
+       count(*) FILTER (WHERE line->>'type' = 'query')
+FROM html_trace_lines('__TEST_DIR__/redacted.html');
+----
+true	true	1
+
+# Without include_sql, the page quotes neither the query nor the details of its plan
+query III
+SELECT contains(content, 'alert(1)'), json_exists(line, '$.query'), json_exists(line, '$.plans[0].nodes[0].details')
+FROM html_trace('__TEST_DIR__/redacted.html'), html_trace_lines('__TEST_DIR__/redacted.html')
+WHERE line_number = 1;
+----
+false	false	false
+
+# With include_sql, the query is embedded escaped: the page still ends two scripts only, and the JSON of the trace
+# decodes back to the query
+statement ok
+CREATE TABLE with_sql AS
+FROM query_flow_export_html('__TEST_DIR__/with_sql.html', getvariable('qid'), include_sql := true);
+
+statement ok
+CALL query_flow_export_jsonl('__TEST_DIR__/with_sql.jsonl', getvariable('qid'), include_sql := true);
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/with_sql.html');
+----
+true	true	2	true
+
+query I
+SELECT trace = (SELECT content FROM read_text('__TEST_DIR__/with_sql.jsonl')) FROM html_trace('__TEST_DIR__/with_sql.html');
+----
+true
+
+query IIII
+SELECT line->>'query' = h.query, line->>'query' LIKE '%</script><script>alert(1)</script>%',
+       json_type(line, '$.plans[0].nodes[0].details'), contains(content, 'alert(1)')
+FROM html_trace_lines('__TEST_DIR__/with_sql.html'), query_flow_history(getvariable('qid')) h,
+     html_trace('__TEST_DIR__/with_sql.html')
+WHERE line_number = 1;
+----
+true	true	OBJECT	true
+
+query I
+SELECT bool_and(json_valid(line)) FROM html_trace_lines('__TEST_DIR__/with_sql.html');
+----
+true
+
+# Queries of every kind, in both modes, failing ones included, one of them failing with markup in its error
+statement ok
+SELECT max(r) FROM (SELECT row_number() OVER (PARTITION BY g ORDER BY i) AS r FROM t);
+
+statement ok
+WITH c AS MATERIALIZED (SELECT g, count(*) AS n FROM t GROUP BY g) SELECT (SELECT sum(n) FROM c) + (SELECT count(*) FROM c);
+
+statement ok
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 1000) SELECT sum(n) FROM r;
+
+statement ok
+CREATE TABLE w AS SELECT g, sum(i) AS total FROM t GROUP BY g;
+
+statement ok
+INSERT INTO w SELECT g + 100, total FROM w WHERE g < 10;
+
+statement ok
+SELECT i, s FROM t ORDER BY s DESC, i DESC LIMIT 2;
+
+statement error
+SELECT count(CASE WHEN i = 299999 THEN error('</script><b>boom</b>') END) FROM t;
+----
+</script><b>boom</b>
+
+statement ok
+SET query_flow_mode = 'observe';
+
+statement ok
+SELECT count(DISTINCT s) FROM t;
+
+statement ok
+CREATE TABLE all_page AS FROM query_flow_export_html('__TEST_DIR__/all.html', include_sql := true);
+
+statement ok
+CALL query_flow_export_jsonl('__TEST_DIR__/all.jsonl', include_sql := true);
+
+# Every query that ended before the export
+query I
+SELECT query_count = (
+	SELECT count(*) FROM query_flow_history()
+	WHERE query_id < (SELECT query_id FROM query_flow_history() WHERE query LIKE 'CREATE TABLE all_page%')
+)
+FROM all_page;
+----
+true
+
+query IIII
+FROM html_page_checks('__TEST_DIR__/all.html');
+----
+true	true	2	true
+
+query III
+SELECT count(*) FILTER (WHERE line->>'type' = 'query') = (SELECT query_count FROM all_page), bool_and(json_valid(line)),
+       count(DISTINCT line->>'mode' || ' ' || (line->>'status')) FILTER (WHERE line->>'type' = 'query')
+FROM html_trace_lines('__TEST_DIR__/all.html');
+----
+true	true	3
+
+# The JSON Lines export that followed holds the same lines, then the lines of the page export itself
+query III
+SELECT count(*) = (SELECT count(*) FROM html_trace_lines('__TEST_DIR__/all.html')), bool_and(h.unescaped_line = j.line),
+       (SELECT count(*) FROM jsonl_lines('__TEST_DIR__/all.jsonl') WHERE line->>'type' = 'query') = (SELECT query_count FROM all_page) + 1
+FROM html_trace_lines('__TEST_DIR__/all.html') h JOIN jsonl_lines('__TEST_DIR__/all.jsonl') j USING (line_number);
+----
+true	true	true
+
+query I
+SELECT line->>'error' LIKE '%</script><b>boom</b>%'
+FROM html_trace_lines('__TEST_DIR__/all.html') WHERE line->>'type' = 'query' AND line->>'status' = 'FAILED';
+----
+true
+
+# An existing file is overwritten
+statement ok
+CREATE TABLE overwritten AS FROM query_flow_export_html('__TEST_DIR__/all.html', getvariable('qid'));
+
+query II
+SELECT query_count, (SELECT trace FROM html_trace('__TEST_DIR__/all.html')) = (SELECT content FROM read_text('__TEST_DIR__/redacted.jsonl'))
+FROM overwritten;
+----
+1	true
+
+# A query that is not in the history leaves the file as it was
+statement error
+CALL query_flow_export_html('__TEST_DIR__/all.html', 123456789);
+----
+query 123456789 is not in the history
+
+query I
+SELECT byte_count = (SELECT size FROM read_blob('__TEST_DIR__/all.html')) FROM overwritten;
+----
+true
+
+# Writing files follows the file system permissions
+statement ok
+SET enable_external_access = false;
+
+statement error
+CALL query_flow_export_html('/query_flow_denied/denied.html');
+----
+disabled by configuration
