@@ -8,3 +8,5 @@ duckdb_extension_load(duckdb_query_flow
 # Any extra extensions that should be built
 # The tests read the exported traces back with the json extension
 duckdb_extension_load(json)
+# benchmark/tpch.sh generates and queries TPC-H
+duckdb_extension_load(tpch)
