@@ -8,6 +8,8 @@ This repository is based on https://github.com/duckdb/extension-template, check 
 operator-edge throughput, current execution stage detection, per-thread CPU sampling, an enhanced terminal progress bar,
 and interactive HTML replay / live web dashboard of query execution.
 
+![The live dashboard following a running four-way join on TPC-H SF10](docs/images/live-dashboard.png)
+
 
 ## Building
 ### Managing dependencies
@@ -286,6 +288,11 @@ as a terminal `width` columns wide would show it:
 ```
  42% ▕████████▍           ▏ │ Join #2 [Build] │ cpu ⣿⣿⣶⣶⣤⣤⣿⣿ 3.9/4 │ 1.2M rows/s │ read 85.3 MB/s │ mem 1.5 GB │ 12.3s
 ```
+
+Replayed for TPC-H Q9 at scale factor 10 on 4 threads, sampled every 50 ms:
+
+![The progress line of TPC-H Q9, frame by frame](docs/images/progress-line.svg)
+
 It shows the progress, the stage, a waveform of the CPU cores busy during the last 16 intervals between frames next to
 the cores busy over the last second out of the threads of the query, the rows processed per second over the last
 second, the file read rate and the spilled bytes when there are any, the buffer pool memory and the elapsed time. The
@@ -345,6 +352,8 @@ holding it, and renders the trace as text only.
 CALL query_flow_export_html('flow.html', 42, include_sql := true);
 ```
 
+![The page replaying TPC-H Q9 while join 8 builds its hash table](docs/images/replay.png)
+
 ### Profiling
 The extension adds the `flow_html` format to DuckDB's profiling, which renders the profile of a query as the page of
 `query_flow_export_html()`. A query profiled in this format is observed in `tap` mode even if `query_flow_mode` is
@@ -387,7 +396,7 @@ It serves:
   - A Cancel button interrupts the running query on display.
   - The page reconnects once the server is back, and lists the queries that ended meanwhile.
 
-  Saved to a file, the page stays a replay of its trace.
+  Saved to a file, the page stays a replay of its trace, while served live it looks like the screenshot at the top.
 - `GET /api/queries`: a JSON array of the observed queries still running, newest first, then those of the history,
   newest first. Each has its `query_id`, `connection_id`, `query_hash`, `mode`, `status`, `duration_ms`,
   `frame_count` and `stage`, and its `query` with `include_sql`.
