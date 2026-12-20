@@ -311,7 +311,14 @@ CALL stop_query_flow_ui();
 ```
 
 It serves:
-- `GET /`: the page of `query_flow_export_html()` over the history.
+- `GET /`: the page of `query_flow_export_html()` over the history, which goes live when the dashboard serves it:
+  - Queries show up as they start, and the page follows the newest one unless another is picked.
+  - A running query grows frame by frame, and the view stays on its latest frame unless moved back. Once the query
+    ends, its trace is reloaded with every frame sampled.
+  - A Cancel button interrupts the running query on display.
+  - The page reconnects once the server is back, and lists the queries that ended meanwhile.
+
+  Saved to a file, the page stays a replay of its trace.
 - `GET /api/queries`: a JSON array of the observed queries still running, newest first, then those of the history,
   newest first. Each has its `query_id`, `connection_id`, `query_hash`, `mode`, `status`, `duration_ms`,
   `frame_count` and `stage`, and its `query` with `include_sql`.
