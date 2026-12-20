@@ -1,0 +1,150 @@
+# name: test/sql/query_flow_tpch.test
+# description: TPC-H results under observe and tap, edge flow conservation, and the history memory cap under load
+# group: [sql]
+
+require duckdb_query_flow
+
+require tpch
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 10;
+
+statement ok
+SET GLOBAL query_flow_max_history = 1000;
+
+statement ok
+CALL dbgen(sf = 0.01);
+
+statement ok
+CREATE MACRO tpch_runs() AS TABLE
+SELECT * FROM query_flow_history()
+WHERE query NOT LIKE 'SET %' AND query NOT LIKE '%query_flow%' AND query NOT LIKE '%tpch_runs%';
+
+# The 22 queries return the reference answers whether observed or tapped
+foreach mode observe tap
+
+statement ok
+SET query_flow_mode = '{mode}';
+
+loop i 1 10
+
+query I
+PRAGMA tpch({i});
+----
+<FILE>:duckdb/extension/tpch/dbgen/answers/sf0.01/q0{i}.csv
+
+endloop
+
+loop i 10 23
+
+query I
+PRAGMA tpch({i});
+----
+<FILE>:duckdb/extension/tpch/dbgen/answers/sf0.01/q{i}.csv
+
+endloop
+
+endloop
+
+# Counting bytes reads every value without changing any of them
+statement ok
+SET query_flow_track_bytes = true;
+
+loop i 1 10
+
+query I
+PRAGMA tpch({i});
+----
+<FILE>:duckdb/extension/tpch/dbgen/answers/sf0.01/q0{i}.csv
+
+endloop
+
+loop i 10 23
+
+query I
+PRAGMA tpch({i});
+----
+<FILE>:duckdb/extension/tpch/dbgen/answers/sf0.01/q{i}.csv
+
+endloop
+
+statement ok
+SET query_flow_track_bytes = false;
+
+query III
+SELECT mode, count(*), count(*) FILTER (WHERE status = 'SUCCEEDED') FROM tpch_runs() GROUP BY mode ORDER BY mode;
+----
+observe	22	22
+tap	44	44
+
+# Every tapped query has tapped edges, and those counting bytes have bytes
+query II
+SELECT (SELECT count(DISTINCT query_id) FROM query_flow_plan_edges() JOIN tpch_runs() USING (query_id) WHERE tapped),
+       (SELECT count(DISTINCT query_id) FROM query_flow_edge_frames() JOIN tpch_runs() USING (query_id)
+        WHERE byte_count > 0);
+----
+44	22
+
+# In the final frames, projections and sorts pass on as many rows as they consume, and filters at most as many
+query IIII
+WITH final_frames AS (
+	SELECT query_id, max(frame_index) AS frame_index FROM query_flow_frames() GROUP BY query_id
+), edges AS (
+	SELECT e.query_id, e.statement_index, e.producer_node_id, e.consumer_node_id, f.row_count
+	FROM query_flow_plan_edges() e
+	JOIN query_flow_edge_frames() f USING (query_id, statement_index, edge_id)
+	JOIN final_frames USING (query_id, frame_index)
+	WHERE e.kind = 'child' AND e.query_id IN (SELECT query_id FROM tpch_runs())
+), flows AS (
+	SELECT p.operator_type, i.row_count AS rows_in, o.row_count AS rows_out
+	FROM query_flow_plan() p
+	JOIN edges i ON i.query_id = p.query_id AND i.statement_index = p.statement_index AND i.consumer_node_id = p.node_id
+	JOIN edges o ON o.query_id = p.query_id AND o.statement_index = p.statement_index AND o.producer_node_id = p.node_id
+)
+SELECT count(*) FILTER (WHERE operator_type IN ('PROJECTION', 'ORDER_BY')) > 0,
+       count(*) FILTER (WHERE operator_type IN ('PROJECTION', 'ORDER_BY') AND rows_out <> rows_in),
+       count(*) FILTER (WHERE operator_type = 'FILTER') > 0,
+       count(*) FILTER (WHERE operator_type = 'FILTER' AND rows_out > rows_in)
+FROM flows;
+----
+true	0	true	0
+
+# Under a stream of tapped queries, the history never takes more than query_flow_max_memory
+statement ok
+SET GLOBAL query_flow_max_memory = '64KB';
+
+loop round 0 3
+
+loop i 1 23
+
+statement ok
+PRAGMA tpch({i});
+
+query I
+SELECT sum(memory_bytes) <= 64000 FROM query_flow_history();
+----
+true
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) BETWEEN 1 AND 10 FROM query_flow_history();
+----
+true
+
+statement ok
+SET GLOBAL query_flow_max_memory = '64MiB';
+
+statement ok
+SET GLOBAL query_flow_max_history = 64;
+
+statement ok
+SET GLOBAL query_flow_sample_ms = 100;
+
+statement ok
+SET query_flow_mode = 'off';

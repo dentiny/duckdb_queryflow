@@ -358,6 +358,10 @@ Different tests can be created for DuckDB extensions. The primary way of testing
 make test
 ```
 
+Among them, `test/sql/query_flow_tpch.test` checks that the 22 TPC-H queries return the reference answers in
+`observe` and `tap` mode, with and without `query_flow_track_bytes`, that the tapped edges conserve rows, and that the
+history stays within `query_flow_max_memory` under a stream of queries.
+
 The endpoints of the live dashboard are tested with curl against a shell built with the extension:
 ```sh
 test/http/query_flow_ui.sh build/release/duckdb
